@@ -19,7 +19,7 @@ export function contentTypeFor(path) {
 // XPathEvaluator.prototype.createExpression — short-circuit the two XPath shapes htmx
 // actually compiles (#hxOnQuery and hx-live's bind scan, both
 // `.//*[@*[starts-with(name(), "...") or @exact]]`) against patch-jsdom-hxon-index.js's
-// grow-only Set instead of walking the real XPath engine over the whole subtree on every
+// Set instead of walking the real XPath engine over the whole subtree on every
 // process(). A superset match is safe here (see that file's header); this is the only
 // reader of its Set, kept on globalThis (not per-document -- see that file's header for
 // why). win.XPathEvaluator is a fresh class per Window, so this must be reapplied every
@@ -43,9 +43,10 @@ export function installXPathShortCircuit(win) {
             /** @type {any[]} */
             const out = [];
             if (index) {
-                for (const el of index) {
-                    if (!el.isConnected) {
-                        index.delete(el);
+                for (const ref of index) {
+                    const el = ref.deref();
+                    if (!el) {
+                        index.delete(ref);
                         continue;
                     }
                     if (ctx !== el && !ctx.contains(el)) continue;

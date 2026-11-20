@@ -171,3 +171,37 @@ async fn click_is_not_blocked_by_an_unrelated_poller() {
     let out = page.find("#out", None).await.unwrap().unwrap();
     assert_eq!(out.inner_html().await.unwrap(), "<b>clicked</b>");
 }
+
+#[tokio::test]
+async fn hx_live_binds_an_element_swapped_in_out_of_band() {
+    let mock = MockFetchBackend::new();
+    mock.text(
+        "http://localhost/page",
+        &format!(
+            r##"<html><head><meta name="htmx-config" content='{{"live":{{"bindPrefix":"hx:"}}}}'>
+            {HTMX_SCRIPT_TAG}<script src="http://localhost/vendor/ext/hx-live.js"></script></head>
+            <body><button hx-get="/frag" hx-target="#main">go</button><main id="main"></main>
+            <header id="topo"><span hx:text="'live'">server</span></header></body></html>"##
+        ),
+    );
+    mock.text(
+        "http://localhost/frag",
+        r#"<header id="topo" hx-swap-oob="true" data-swapped><span hx:text="'live'">server</span></header><p>x</p>"#,
+    );
+    let page = htmx_page(&mock).await;
+    page.goto("http://localhost/page").await.unwrap();
+
+    page.find("button", None)
+        .await
+        .unwrap()
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    let span = page
+        .find("#topo[data-swapped] span", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(span.text().await.unwrap(), "live");
+}

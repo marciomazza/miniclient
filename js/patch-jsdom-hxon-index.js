@@ -1,10 +1,11 @@
 // htmx's #hxOnQuery and hx-live's bind scan both run `.//*[@*[starts-with(name(), ...)]]`
 // on every process() -- an XPath walk over every element x every attribute name of a
-// subtree. Keep a grow-only Set of elements carrying an attribute name one of those queries
+// subtree. Keep a Set of weakly held elements carrying an attribute name one of those queries
 // could select; the patched XPathEvaluator (bootstrap.js) short-circuits them against it. A
 // superset is safe: the evaluator re-filters by subtree membership and the exact name
-// predicate, and htmx's __handleHxOnAttributes is idempotent. Detached nodes are pruned
-// lazily by the evaluator's isConnected check.
+// predicate, and htmx's __handleHxOnAttributes is idempotent. Entries are WeakRefs, dropped
+// once collected: a detached element may still be inserted later (htmx scans an oob response
+// before swapping it in), so only GC can tell it is gone for good.
 //
 // One Set per isolate (globalThis, not per-document): a <template>'s content briefly lives
 // in a separate "template contents owner document" (its elements' ownerDocument at
@@ -47,10 +48,12 @@ function interesting(name) {
     );
 }
 
+const indexed = new WeakSet();
 const origAttributeChangeSteps = ElementImpl.prototype._attributeChangeSteps;
 ElementImpl.prototype._attributeChangeSteps = function (localName, oldValue, value, namespace) {
-    if (value !== null && localName && interesting(localName)) {
-        (globalThis[HXON_INDEX_KEY] ??= new Set()).add(this);
+    if (value !== null && localName && interesting(localName) && !indexed.has(this)) {
+        indexed.add(this);
+        (globalThis[HXON_INDEX_KEY] ??= new Set()).add(new WeakRef(this));
     }
     return origAttributeChangeSteps.call(this, localName, oldValue, value, namespace);
 };
