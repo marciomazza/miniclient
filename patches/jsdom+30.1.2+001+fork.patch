@@ -1,4 +1,4 @@
-# fork: osywylrluwkr 1e45b880ebee
+# fork: rsuuvksokqzx 69ba3618d291
 diff --git a/node_modules/jsdom/lib/api.js b/node_modules/jsdom/lib/api.js
 index fa242dd07c..e858f758f7 100644
 --- a/node_modules/jsdom/lib/api.js
@@ -3468,17 +3468,28 @@ index 0162114c2a..a745a3f071 100644
  exports.implementation = CSSSupportsRuleImpl;
 -exports.evaluateSupportsText = evaluateSupportsText;
 diff --git a/node_modules/jsdom/lib/jsdom/living/css/ElementCSSInlineStyle-impl.js b/node_modules/jsdom/lib/jsdom/living/css/ElementCSSInlineStyle-impl.js
-index 529ec2e49a..d170d8a96e 100644
+index 529ec2e49a..0c44f3e81a 100644
 --- a/node_modules/jsdom/lib/jsdom/living/css/ElementCSSInlineStyle-impl.js
 +++ b/node_modules/jsdom/lib/jsdom/living/css/ElementCSSInlineStyle-impl.js
-@@ -3,7 +3,6 @@ class ElementCSSInlineStyle {
+@@ -3,10 +3,15 @@ class ElementCSSInlineStyle {
  
  class ElementCSSInlineStyle {
    _initElementCSSInlineStyle() {
 -    this._settingCssText = false;
-     this.style = CSSStyleProperties.createImpl(this._globalObject, [], {
+-    this.style = CSSStyleProperties.createImpl(this._globalObject, [], {
++    this._style = null;
++  }
++
++  // Built on first access: few elements ever read `style`, and each declaration object costs a
++  // wrapper and a proxy at element creation.
++  get style() {
++    return (this._style ??= CSSStyleProperties.createImpl(this._globalObject, [], {
        ownerNode: this
-     });
+-    });
++    }));
+   }
+ }
+ 
 diff --git a/node_modules/jsdom/lib/jsdom/living/css/MediaList-impl.js b/node_modules/jsdom/lib/jsdom/living/css/MediaList-impl.js
 index 7fe1b14b56..7505ab9d3a 100644
 --- a/node_modules/jsdom/lib/jsdom/living/css/MediaList-impl.js
