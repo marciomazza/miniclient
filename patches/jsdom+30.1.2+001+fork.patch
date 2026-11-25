@@ -1,4 +1,4 @@
-# fork: mtuxllzvqslk 992ed9033dcb
+# fork: osywylrluwkr 1e45b880ebee
 diff --git a/node_modules/jsdom/lib/api.js b/node_modules/jsdom/lib/api.js
 index fa242dd07c..e858f758f7 100644
 --- a/node_modules/jsdom/lib/api.js
@@ -5102,7 +5102,7 @@ index 8bbe4c8775..0f9e20b05b 100644
  
    // https://dom.spec.whatwg.org/#dom-characterdata-data
 diff --git a/node_modules/jsdom/lib/jsdom/living/nodes/Document-impl.js b/node_modules/jsdom/lib/jsdom/living/nodes/Document-impl.js
-index 1a4ff3d5a7..f778d7f4a5 100644
+index 1a4ff3d5a7..bc6937511c 100644
 --- a/node_modules/jsdom/lib/jsdom/living/nodes/Document-impl.js
 +++ b/node_modules/jsdom/lib/jsdom/living/nodes/Document-impl.js
 @@ -6,6 +6,7 @@
@@ -5129,17 +5129,7 @@ index 1a4ff3d5a7..f778d7f4a5 100644
      this._isInDocumentTree = true;
      this._currentScript = null;
      this._pageShowingFlag = false;
-@@ -270,7 +269,8 @@ _getDOMSelector() {
-   _getDOMSelector() {
-     if (!this.#domSelector) {
-       this.#domSelector = new DOMSelector(this._globalObject, this._ownerDocument, {
--        idlUtils
-+        idlUtils,
-+        cacheSize: 256
-       });
-     }
-     return this.#domSelector;
-@@ -490,9 +490,9 @@ writeln(...args) {
+@@ -490,9 +489,9 @@ writeln(...args) {
      this.write(...args, "\n");
    }
  
@@ -5151,7 +5141,7 @@ index 1a4ff3d5a7..f778d7f4a5 100644
    }
  
    get referrer() {
-@@ -1102,6 +1102,14 @@ _adoptNode(node) {
+@@ -1102,6 +1101,14 @@ _adoptNode(node) {
            inclusiveDescendant._adoptingSteps(oldDocument);
          }
        }
