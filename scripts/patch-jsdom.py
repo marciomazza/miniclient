@@ -1,11 +1,22 @@
 #!/usr/bin/env python3
-"""Regenerates patches/ from the two repos that track the jsdom fork's changes.
+"""Regenerate patches/jsdom+*.patch from the jsdom fork in vendor/jsdom.
 
-vendor/jsdom tracks the hand-written files against its `v30.1.2` tag; vendor/jsdom/lib/generated
-is a repo of its own (the main one ignores it) tracked against its `published-30.1.2` bookmark.
-The published package ships no .webidl sources, hence the exclusion.
+Running without arguments WRITES FILES: it deletes patches/jsdom+*.patch and
+writes them again. It does nothing if vendor/jsdom is missing.
+
+Sources (each diffed up to the repo's working copy, @):
+  vendor/jsdom                hand-written files in lib/, from tag v30.1.2
+                              (.webidl excluded: not in the published package)
+  vendor/jsdom/lib/generated  separate repo, from bookmark published-30.1.2
+
+Each patch starts with a "# fork:" line naming the last non-empty change, so a
+new change ID alone can modify a patch.
+
+This does not update node_modules. To regenerate and reinstall, run:
+  just sync-jsdom
 """
 
+import argparse
 import re
 import subprocess
 from pathlib import Path
@@ -39,6 +50,10 @@ def prefixed(diff: str, prefix: str) -> str:
 
 
 def main():
+    # Parsed first so --help or a mistyped option never touches patches/.
+    argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    ).parse_args()
     if not FORK.exists():  # fresh clone or CI: nothing to regenerate from
         return
     version = "30.1.2"
