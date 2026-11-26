@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -140,18 +141,24 @@ def run_file(path):
 
 def serve():
     config = HERE / "wpt-config.json"
+    log = tempfile.TemporaryFile()
     server = subprocess.Popen(
         # wpt's bundled pywebsocket3 needs http.server.CGIHTTPRequestHandler, gone in 3.15.
         ["uv", "run", "--no-project", "--managed-python", "--python", "3.14", "python"]
         + [WPT / "wpt", "serve", "--no-h2", "--config", config],
         cwd=WPT,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=log,
         # wpt serve forks one process per port; killing the group keeps none alive to answer
         # the next run with a stale config.
         start_new_session=True,
     )
     for _ in range(300):
+        if server.poll() is not None:
+            stop(server, signal.SIGKILL)
+            log.seek(0)
+            tail = log.read().decode(errors="replace")[-3000:]
+            sys.exit(f"wpt serve exited with code {server.returncode}:\n{tail}")
         try:
             socket.create_connection(("127.0.0.1", 8001), timeout=1).close()
             return server
