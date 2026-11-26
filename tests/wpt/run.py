@@ -141,7 +141,9 @@ def run_file(path):
 def serve():
     config = HERE / "wpt-config.json"
     server = subprocess.Popen(
-        [WPT / "wpt", "serve", "--no-h2", "--config", config],
+        # wpt's bundled pywebsocket3 needs http.server.CGIHTTPRequestHandler, gone in 3.15.
+        ["uv", "run", "--no-project", "--managed-python", "--python", "3.14", "python"]
+        + [WPT / "wpt", "serve", "--no-h2", "--config", config],
         cwd=WPT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
