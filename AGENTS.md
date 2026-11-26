@@ -9,16 +9,6 @@ and quoting conventions for JS eval strings. See [docs/coding-standards.md](docs
 Prefer to write tests in rust as much as possible. Write python tests only for what touches the python layer.
 Run Rust tests with `cargo nextest run`, including targeted test runs.
 
-### Issue tracker
-
-Issues, specs, and wayfinder maps live as markdown under `.scratch/<feature-slug>/`. See
-`docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
-`wontfix`), used as-is. See `docs/agents/triage-labels.md`.
-
 ### Domain docs
 
 Single-context: `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
