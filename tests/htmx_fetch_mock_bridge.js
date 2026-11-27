@@ -192,19 +192,26 @@
             for (let i = this.functionMocks.length - 1; i >= 0; i--) {
                 const mock = this.functionMocks[i];
                 if (mock.method === options.method && mock.regex.test(String(url))) {
-                    return this._resolveFunctionMock(mock);
+                    return this._resolveFunctionMock(mock, options.signal);
                 }
             }
             return _origFetch(url, options);
         }
 
-        async _resolveFunctionMock(mock) {
-            let result;
-            try {
-                result = await mock.fn();
-            } catch (e) {
-                throw new TypeError(e && e.message ? e.message : String(e));
-            }
+        async _resolveFunctionMock(mock, signal) {
+            signal?.throwIfAborted();
+            const call = (async () => {
+                try {
+                    return await mock.fn();
+                } catch (e) {
+                    throw new TypeError(e && e.message ? e.message : String(e));
+                }
+            })();
+            // A real fetch rejects with the abort reason even while the server never answers.
+            const aborted = new Promise((_, reject) =>
+                signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+            );
+            const result = await Promise.race([call, aborted]);
             if (result instanceof Response) {
                 return result;
             }
