@@ -19,6 +19,6 @@ def browser() -> Browser:
 
 @pytest.fixture(scope="session")
 def htmx_browser() -> Browser:
-    """Pages from it can reach the vendored htmx.js. Each load()/goto() is a real navigation,
+    """Pages from it can reach the vendored htmx.js. Each goto() is a real navigation,
     so htmx must be (re-)loaded per page via HTMX_SCRIPT_TAG, same as a real page."""
     return Browser(mounts={url: Path(directory) for url, directory in HTMX_RESOURCE_MOUNT.items()})

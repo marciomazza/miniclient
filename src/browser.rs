@@ -2,11 +2,9 @@
 //! `runtime::Runtime`/pyclass `Page` split in `src/lib.rs`: `browser::Page` wraps
 //! `runtime::Runtime`, driven directly by `cargo test`/`tokio::test`, no pyo3/GIL involved.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
-use deno_core::serde_json;
 use tokio::sync::oneshot;
 
 use crate::ops;
@@ -183,13 +181,13 @@ impl Browser {
         })
     }
 
-    /// Blocks until the runtime is booted.
+    /// Blocks until the runtime is booted. A new page starts with no cookies, like a new
+    /// browser context.
     pub fn new_page(self: &Arc<Self>) -> Page {
+        let runtime = self.take();
+        runtime.clear_cookies();
         Page {
-            browser: self.clone(),
-            runtime: Mutex::new(Arc::new(self.take())),
-            fetch_backend: Mutex::new(None),
-            pristine: AtomicBool::new(true),
+            runtime: Arc::new(runtime),
         }
     }
 
@@ -210,21 +208,12 @@ impl Browser {
 }
 
 pub struct Page {
-    browser: Arc<Browser>,
-    // Swapped for a fresh one from `browser` on every `goto` after the first.
-    runtime: Mutex<Arc<runtime::Runtime>>,
-    // Installed again on each swapped-in runtime.
-    fetch_backend: Mutex<Option<Arc<dyn ops::FetchBackend + Send + Sync>>>,
-    // Still the blank realm `Runtime::new` booted: its first `goto` can navigate in place
-    // instead of booting a second isolate. Only `goto` and `load` end it -- `eval` before the
-    // first `goto` keeps it so a seeded cookie doesn't cost that saving; globals it defines
-    // survive into the first document.
-    pristine: AtomicBool,
+    runtime: Arc<runtime::Runtime>,
 }
 
 impl Page {
     pub fn runtime(&self) -> Arc<runtime::Runtime> {
-        self.runtime.lock().expect("runtime mutex poisoned").clone()
+        self.runtime.clone()
     }
 
     /// Return the first element matching `selector`, or `None` if nothing matches. `text`, when
@@ -261,58 +250,17 @@ impl Page {
         &self,
         backend: Arc<dyn ops::FetchBackend + Send + Sync>,
     ) -> oneshot::Receiver<()> {
-        *self.fetch_backend.lock().expect("backend mutex poisoned") = Some(backend.clone());
-        self.runtime().send_install_fetch_backend(backend)
+        self.runtime.send_install_fetch_backend(backend)
     }
 
-    /// Fetch and load the document at `url`. The first navigation of an untouched page reuses
-    /// its blank realm; every later one swaps in a blank runtime from the `Browser`, carrying
-    /// cookies and history over. Elements found before then stop working.
+    /// Fetch and load the document at `url`, resolved against the current one. Cookies and
+    /// history carry over; elements found before then stop working.
     pub async fn goto(&self, url: &str) -> Result<(), EvalError> {
-        let url = json_str(url);
-        if self.pristine.swap(false, Ordering::Relaxed) {
-            full_eval(
-                &self.runtime().handle(),
-                format!("__mini.navigateBlank({url})"),
-            )
-            .await?;
-            return Ok(());
-        }
-        let from = fast_eval(&self.runtime().handle(), "__mini.goingFrom()".into()).await?;
-        let from = from.expect("goingFrom() returns an object");
-        // Blocks the caller until the boot ends; `preboot` is what keeps that short.
-        let runtime = Arc::new(self.browser.take());
-        let backend = self
-            .fetch_backend
-            .lock()
-            .expect("backend mutex poisoned")
-            .clone();
-        if let Some(backend) = backend {
-            runtime
-                .send_install_fetch_backend(backend)
-                .await
-                .map_err(|_| EvalError::Other("the runtime is closed".into()))?;
-        }
-        let old = std::mem::replace(
-            &mut *self.runtime.lock().expect("runtime mutex poisoned"),
-            runtime.clone(),
-        );
-        // Dropping joins the isolate thread, which may wait on the GIL: never on the caller.
-        std::thread::spawn(move || drop(old));
-        full_eval(
-            &runtime.handle(),
-            format!("__mini.navigateBlank({url}, {from})"),
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// Load `html` into the document and initialize htmx, same-document (no navigation, no
-    /// history change).
-    pub async fn load(&self, html: &str) -> Result<(), EvalError> {
-        self.pristine.store(false, Ordering::Relaxed);
-        let handle = self.runtime().handle();
-        full_eval(&handle, format!("__mini.documentWrite({})", json_str(html))).await?;
+        self.runtime
+            .handle()
+            .send_navigate(url)
+            .await
+            .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))?;
         Ok(())
     }
 }
@@ -544,29 +492,30 @@ mod tests {
 
     /// `fast_eval` (backing read-only methods like `text`) never waits for the event loop to
     /// drain; `full_eval` (backing mutations and navigation) always does.
-    /// A pending timer distinguishes them: only the settle-waiting path observes its effect.
+    /// A pending short timer distinguishes them: only the settle-waiting path observes its
+    /// effect. Long enough that the page, which runs on its own, cannot fire it first.
     #[tokio::test]
     async fn fast_eval_does_not_drain_while_full_eval_does() {
         let page = Browser::new("{}", false).new_page();
         let handle = page.runtime().handle();
         page.runtime()
             .send_eval(
-                "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 0);".into(),
+                "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
                 Wait::None,
             )
             .await
             .unwrap()
             .unwrap();
 
-        // fast_eval: no settle-wait, so the timer never gets a chance to run.
+        // fast_eval: no settle-wait, so it answers before the timer fires.
         let before = fast_eval(&handle, "window.__ran".to_string())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(before, "0");
 
-        // full_eval: drains the event loop to idle after evaluating its own (unrelated,
-        // non-promise) script, letting the still-pending timer fire before returning.
+        // full_eval: waits out the still-pending timer after its own (unrelated, non-promise)
+        // script.
         full_eval(&handle, "1".to_string()).await.unwrap().unwrap();
         let after = fast_eval(&handle, "window.__ran".to_string())
             .await

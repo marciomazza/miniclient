@@ -85,7 +85,7 @@
 
     // Patch mockSequentialResponses.next() to use event-based resolution instead of
     // setTimeout(resolve, 0). Under CPU load, asyncio.sleep(0) can deliver its result
-    // to V8 before htmx's microtask chain finishes processing the released response,
+    // to the page before htmx's microtask chain finishes processing the released response,
     // causing next() to resolve while elements are still in the disabled state.
     // Using htmx:finally:request guarantees next() resolves only after htmx fully
     // processes the response (including __enableElements), making timing deterministic.

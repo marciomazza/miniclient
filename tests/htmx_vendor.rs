@@ -3,7 +3,7 @@ mod common;
 use std::path::Path;
 
 use common::htmx_fetch_mock::HtmxFetchMock;
-use common::{EvalExt, Runtime};
+use common::{EvalExt, Runtime, load_scripts};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 const HTMX_TEST_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/test");
@@ -136,10 +136,7 @@ fn read(path: &str) -> String {
 }
 
 fn harness_js() -> String {
-    let chai = read(&format!(
-        "{}/node_modules/chai/chai.js",
-        env!("CARGO_MANIFEST_DIR")
-    ));
+    let chai = read(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/chai.js"));
     let bridge = read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/htmx_fetch_mock_bridge.js"
@@ -176,20 +173,8 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
         .blocking_recv()
         .expect("fetch backend installed");
 
-    // document.write's script is parser-inserted, so it fetches and executes automatically.
-    rt.run_promise(
-        r#"
-        const loaded = new Promise(resolve =>
-          window.addEventListener('load', resolve, {once: true}),
-        );
-        document.open();
-        document.write('<script src="http://localhost/vendor/htmx.js"></script>');
-        document.close();
-        loaded.then(() => {
-          document.body.innerHTML = '<div id="test-playground"></div>';
-        });
-    "#,
-    );
+    load_scripts(&rt, &["http://localhost/vendor/htmx.js"]);
+    rt.run("document.body.innerHTML = '<div id=\"test-playground\"></div>'");
     rt.run(&harness_js());
     mock.install(&rt);
     rt.run(&format!(
@@ -274,8 +259,6 @@ fn run_dir(pattern: &str, skip_files: &[&str]) {
     }
 }
 
-// DataTransfer and innerText are polyfilled in bootstrap.js; chai's `should` was never actually
-// broken -- those failures were a downstream effect of missing innerText.
 #[test]
 fn htmx_vendor_unit_suite() {
     run_dir("unit/*.js", &["__issueRequest.js"]);

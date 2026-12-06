@@ -1,4 +1,4 @@
-//! `browser::Page`/`browser::Element` driving real htmx behavior end to end (goto/load, click,
+//! `browser::Page`/`browser::Element` driving real htmx behavior end to end (goto, click,
 //! custom triggers, form submission), backed by the vendored `htmx.js` served from a resource
 //! mount and `MockFetchBackend` -- no pyo3/Python involved.
 #![allow(clippy::unwrap_used)]
@@ -8,7 +8,7 @@ mod common;
 use std::sync::Arc;
 
 use _miniclient::browser::{Browser, Page};
-use common::fetch_mock::MockFetchBackend;
+use common::fetch_mock::{MockFetchBackend, open};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 const HTMX_SCRIPT_TAG: &str = "<script src='http://localhost/vendor/htmx.js'></script>";
@@ -28,7 +28,7 @@ async fn htmx_page(mock: &MockFetchBackend) -> Page {
 #[tokio::test]
 async fn goto_processes_htmx() {
     let mock = MockFetchBackend::new();
-    mock.text(
+    mock.html(
         "http://localhost/page",
         &format!(
             "<html><head>{HTMX_SCRIPT_TAG}</head><body>\
@@ -36,7 +36,7 @@ async fn goto_processes_htmx() {
              hx-swap='innerHTML'>go</button></div></body></html>"
         ),
     );
-    mock.text("http://localhost/frag", "<b>done</b>");
+    mock.html("http://localhost/frag", "<b>done</b>");
     let page = htmx_page(&mock).await;
 
     page.goto("http://localhost/page").await.unwrap();
@@ -49,15 +49,18 @@ async fn goto_processes_htmx() {
 #[tokio::test]
 async fn element_click_triggers_hx_get() {
     let mock = MockFetchBackend::new();
-    mock.text("http://localhost/click-target", "<b>clicked</b>");
+    mock.html("http://localhost/click-target", "<b>clicked</b>");
     let page = htmx_page(&mock).await;
-    page.load(&format!(
-        "{HTMX_SCRIPT_TAG}\
+    open(
+        &page,
+        &mock,
+        &format!(
+            "{HTMX_SCRIPT_TAG}\
          <div id='out'><button hx-get='/click-target' hx-target='#out' \
          hx-swap='innerHTML'>click</button></div>"
-    ))
-    .await
-    .unwrap();
+        ),
+    )
+    .await;
 
     let btn = page.find("button", None).await.unwrap().unwrap();
     btn.click().await.unwrap();
@@ -68,15 +71,18 @@ async fn element_click_triggers_hx_get() {
 #[tokio::test]
 async fn element_trigger_fires_a_custom_hx_trigger_event() {
     let mock = MockFetchBackend::new();
-    mock.text("http://localhost/custom", "<i>custom</i>");
+    mock.html("http://localhost/custom", "<i>custom</i>");
     let page = htmx_page(&mock).await;
-    page.load(&format!(
-        "{HTMX_SCRIPT_TAG}\
+    open(
+        &page,
+        &mock,
+        &format!(
+            "{HTMX_SCRIPT_TAG}\
          <div id='out'><button hx-get='/custom' hx-trigger='my-event' \
          hx-target='#out' hx-swap='innerHTML'>go</button></div>"
-    ))
-    .await
-    .unwrap();
+        ),
+    )
+    .await;
 
     let btn = page.find("button", None).await.unwrap().unwrap();
     btn.trigger("my-event", None).await.unwrap();
@@ -87,17 +93,20 @@ async fn element_trigger_fires_a_custom_hx_trigger_event() {
 #[tokio::test]
 async fn request_submit_triggers_an_hx_post_form() {
     let mock = MockFetchBackend::new();
-    mock.text("http://localhost/form-action", "<p>submitted</p>");
+    mock.html("http://localhost/form-action", "<p>submitted</p>");
     let page = htmx_page(&mock).await;
-    page.load(&format!(
-        "{HTMX_SCRIPT_TAG}\
+    open(
+        &page,
+        &mock,
+        &format!(
+            "{HTMX_SCRIPT_TAG}\
          <form id='f' hx-post='/form-action' hx-target='#result' hx-swap='innerHTML'>\
          <input name='x' value='1'>\
          <button type='submit' id='btn'>send</button></form>\
          <div id='result'></div>"
-    ))
-    .await
-    .unwrap();
+        ),
+    )
+    .await;
 
     let form = page.find("form", None).await.unwrap().unwrap();
     assert_eq!(form.tag_name().await.unwrap(), "FORM");
@@ -108,15 +117,18 @@ async fn request_submit_triggers_an_hx_post_form() {
 
 async fn assert_submit_via_submitter_click(submitter_html: &str) {
     let mock = MockFetchBackend::new();
-    mock.text("http://localhost/form-action", "<p>sent</p>");
+    mock.html("http://localhost/form-action", "<p>sent</p>");
     let page = htmx_page(&mock).await;
-    page.load(&format!(
-        "{HTMX_SCRIPT_TAG}\
+    open(
+        &page,
+        &mock,
+        &format!(
+            "{HTMX_SCRIPT_TAG}\
          <form hx-post='/form-action' hx-target='#result' hx-swap='innerHTML'>\
          {submitter_html}</form><div id='result'></div>"
-    ))
-    .await
-    .unwrap();
+        ),
+    )
+    .await;
 
     let sub = page.find("#sub", None).await.unwrap().unwrap();
     sub.click().await.unwrap();
@@ -143,25 +155,25 @@ async fn submit_via_button_submitter_click() {
 }
 
 /// A live `hx-trigger="every ..."` poller elsewhere on the page must not make `click()` on an
-/// unrelated element hang: `bootstrap.js` deliberately does not track `setInterval` in the
-/// `AsyncTaskManager` reconnection (jsdom's native `Window.setInterval` starts a timer with no
-/// matching `endTimer()` until `clearInterval()`), so a live poller would otherwise keep
-/// `waitUntilComplete()` permanently pending.
+/// unrelated element hang: the settle after it waits for requests in flight, never for timers.
 #[tokio::test]
 async fn click_is_not_blocked_by_an_unrelated_poller() {
     let mock = MockFetchBackend::new();
-    mock.text("http://localhost/poll", "<span id='poller'>tick</span>");
-    mock.text("http://localhost/click-target", "<b>clicked</b>");
+    mock.html("http://localhost/poll", "<span id='poller'>tick</span>");
+    mock.html("http://localhost/click-target", "<b>clicked</b>");
     let page = htmx_page(&mock).await;
-    page.load(&format!(
-        "{HTMX_SCRIPT_TAG}\
+    open(
+        &page,
+        &mock,
+        &format!(
+            "{HTMX_SCRIPT_TAG}\
          <span id='poller' hx-get='/poll' hx-trigger='every 50ms' \
          hx-swap='outerHTML'></span>\
          <div id='out'><button hx-get='/click-target' hx-target='#out' \
          hx-swap='innerHTML'>click</button></div>"
-    ))
-    .await
-    .unwrap();
+        ),
+    )
+    .await;
 
     let btn = page.find("button", None).await.unwrap().unwrap();
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), btn.click()).await;
@@ -175,7 +187,7 @@ async fn click_is_not_blocked_by_an_unrelated_poller() {
 #[tokio::test]
 async fn hx_live_binds_an_element_swapped_in_out_of_band() {
     let mock = MockFetchBackend::new();
-    mock.text(
+    mock.html(
         "http://localhost/page",
         &format!(
             r##"<html><head><meta name="htmx-config" content='{{"live":{{"bindPrefix":"hx:"}}}}'>
@@ -184,8 +196,7 @@ async fn hx_live_binds_an_element_swapped_in_out_of_band() {
             <header id="topo"><span hx:text="'live'">server</span></header></body></html>"##
         ),
     );
-    mock.text(
-        "http://localhost/frag",
+    mock.html("http://localhost/frag",
         r#"<header id="topo" hx-swap-oob="true" data-swapped><span hx:text="'live'">server</span></header><p>x</p>"#,
     );
     let page = htmx_page(&mock).await;

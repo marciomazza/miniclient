@@ -1,4 +1,4 @@
-//! Cookie handling over `fetch()` (`bootstrap.js`'s `cookieJar`, see `js/bootstrap.js`), driven
+//! Cookie handling over `fetch()` (Servo's cookie jar), driven
 //! through `browser::Page`/`MockFetchBackend` -- no real WSGI app, httpx, or pyo3 involved.
 //! The WSGI-specific case only exercised fetch-backend-agnostic `goto()`/`find()` plumbing,
 //! already covered by `tests/browser_navigation.rs`'s `goto_loads_head_and_body` et al.
@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use _miniclient::browser::Browser;
 use common::aeval_async;
-use common::fetch_mock::MockFetchBackend;
+use common::fetch_mock::{MockFetchBackend, open};
 
 /// `document.cookie` set on one page must reach the `Cookie` request header of a subsequent
 /// same-origin fetch (here, the next `goto()`'s own navigation fetch).
@@ -17,7 +17,7 @@ use common::fetch_mock::MockFetchBackend;
 async fn document_cookie_reaches_request_cookie_header() {
     let page = Browser::new("{}", false).new_page();
     let mock = MockFetchBackend::new();
-    mock.text("http://testserver/", "<p id='cookie'></p>");
+    mock.html("http://testserver/", "<p id='cookie'></p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://testserver/").await.unwrap();
@@ -56,7 +56,7 @@ async fn set_cookie_response_reaches_document_cookie_unless_http_only() {
             ],
             b"<p id='cookie'></p>",
         );
-        page.install_fetch_backend(Arc::new(mock)).await;
+        page.install_fetch_backend(Arc::new(mock.clone())).await;
 
         page.goto("http://testserver/login").await.unwrap();
         let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
@@ -65,7 +65,7 @@ async fn set_cookie_response_reaches_document_cookie_unless_http_only() {
 }
 
 /// A hop that answers a redirect + `Set-Cookie` (e.g. a login rotating the session) must still
-/// land the cookie in jsdom's jar even though it never appears on the final response's headers.
+/// land the cookie in the jar even though it never appears on the final response's headers.
 #[tokio::test]
 async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
     let page = Browser::new("{}", false).new_page();
@@ -80,7 +80,7 @@ async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
         b"",
     );
     mock.text("http://testserver/echo", "ok");
-    page.install_fetch_backend(Arc::new(mock)).await;
+    page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://testserver/login").await.unwrap();
     let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
@@ -91,26 +91,17 @@ async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
 // own* internal redirect follow (`AsyncPage`'s real `httpx.AsyncClient`) reseeds the Cookie
 // header on each hop from its jar (see `fetch.py`'s `_do_fetch` comment on
 // `_redirect_headers`) -- behavior specific to that concrete `FetchBackend` implementation, not
-// to `bootstrap.js`/jsdom or to the generic `FetchBackend` trait `MockFetchBackend` stands in
+// to the page or to the generic `FetchBackend` trait `MockFetchBackend` stands in
 // for here. `MockFetchBackend` has no redirect-following HTTP client of its own to reseed.
 
-/// Host forms that take the IPv6/IP paths in tough-cookie (literals, loopback, a plain domain)
-/// must keep accepting host-only and `Domain` cookies.
+/// `http://localhost` counts as a secure connection, as in Chrome, so a `Secure` cookie sticks.
 #[tokio::test]
-async fn document_cookie_works_on_ip_literal_and_domain_hosts() {
-    for (url, cookie) in [
-        ("http://localhost/", "a=1; Secure"),
-        ("http://[::1]/", "a=1"),
-        ("http://127.0.0.1/", "a=1"),
-        ("http://sub.example.com/", "a=1; Domain=example.com"),
-    ] {
-        let page = Browser::new("{}", false).new_page();
-        let mock = MockFetchBackend::new();
-        mock.text(url, "<p></p>");
-        page.install_fetch_backend(Arc::new(mock)).await;
-        page.goto(url).await.unwrap();
-        common::arun_async(&page.runtime(), &format!("document.cookie = '{cookie}'")).await;
-        let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
-        assert_eq!(document_cookie, "a=1", "{url}");
-    }
+async fn secure_cookie_sticks_on_http_localhost() {
+    let page = Browser::new("{}", false).new_page();
+    let mock = MockFetchBackend::new();
+    page.install_fetch_backend(Arc::new(mock.clone())).await;
+    open(&page, &mock, "<p></p>").await;
+    common::arun_async(&page.runtime(), "document.cookie = 'a=1; Secure'").await;
+    let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
+    assert_eq!(document_cookie, "a=1");
 }

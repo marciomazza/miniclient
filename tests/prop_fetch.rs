@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 const URL: &str = "http://api.example.com";
 
 /// Header values are trimmed of HTTP whitespace (spec bytes 0x09/0x0A/0x0D/0x20) on the wire,
-/// per the Fetch/HTTP spec -- undici's `Headers` now enforces this, unlike the ad hoc header
-/// handling this mock's assertions were originally written against.
+/// per the Fetch/HTTP spec.
 fn trim_http_whitespace(s: &str) -> &str {
     s.trim_matches(['\t', '\n', '\r', ' '])
 }
@@ -99,8 +98,7 @@ proptest! {
 
     #[test]
     // 1xx statuses never reach `fetch()` on a real platform (they're consumed by the network
-    // layer as informational, not a final response) -- undici's `Response` now enforces the
-    // same 200-599 range mini's mock backend previously let through unchecked.
+    // layer as informational, not a final response).
     fn fetch_status_arbitrary(status_code in 200u16..=599) {
         let url = format!("{URL}/status");
         let mock = MockFetchBackend::new();

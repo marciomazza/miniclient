@@ -1,4 +1,4 @@
-//! jsdom's native `FormData`: which form controls it collects, `URLSearchParams`
+//! `FormData`: which form controls it collects, `URLSearchParams`
 //! serialisation, and in-place `set()`.
 
 mod common;

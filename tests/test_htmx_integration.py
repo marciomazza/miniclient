@@ -7,6 +7,8 @@ from pytest_httpx2 import HTTPXMock
 
 from miniclient.browser import AsyncPage, Browser
 
+_PAGE = HTMX_SCRIPT_TAG + '<div id="r"><button hx-get="/hi" hx-target="#r">go</button></div>'
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -29,10 +31,9 @@ async def htmx_page(htmx_browser: Browser) -> AsyncIterator[AsyncPage]:
 
 async def test_page_context_manager(httpx_mock: HTTPXMock, htmx_page: AsyncPage) -> None:
     httpx_mock.add_response(url="http://localhost/hi", text="<b>hi</b>")
+    httpx_mock.add_response(url="http://localhost/", html=_PAGE)
     with htmx_page as b:
-        await b.load(
-            HTMX_SCRIPT_TAG + '<div id="r"><button hx-get="/hi" hx-target="#r">go</button></div>'
-        )
+        await b.goto("http://localhost/")
         btn = b.find("button")
         assert btn is not None
         await btn.click()
@@ -43,12 +44,10 @@ async def test_page_context_manager(httpx_mock: HTTPXMock, htmx_page: AsyncPage)
 
 async def test_page_async_context_manager(httpx_mock: HTTPXMock, htmx_page: AsyncPage) -> None:
     httpx_mock.add_response(url="http://localhost/hi", text="<b>hi</b>")
+    httpx_mock.add_response(url="http://localhost/", html=_PAGE)
     with patch.object(htmx_page, "close", wraps=htmx_page.close) as close_mock:
         async with htmx_page as b:
-            await b.load(
-                HTMX_SCRIPT_TAG
-                + '<div id="r"><button hx-get="/hi" hx-target="#r">go</button></div>'
-            )
+            await b.goto("http://localhost/")
             btn = b.find("button")
             assert btn is not None
             await btn.click()

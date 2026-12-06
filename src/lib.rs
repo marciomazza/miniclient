@@ -8,15 +8,8 @@ use pyo3::prelude::*;
 use crate::runtime::{EvalError, EvalOutcome, Wait};
 
 pub mod browser;
-pub mod css;
-pub mod cssom;
-pub mod dom;
-pub mod dom_ops;
-pub mod dom_query;
-pub mod node;
 pub mod ops;
 pub mod runtime;
-pub mod snapshot;
 
 pyo3::create_exception!(
     _miniclient,
@@ -49,8 +42,8 @@ fn to_python(py: Python<'_>, outcome: EvalOutcome) -> PyResult<Py<PyAny>> {
     match outcome {
         Ok(None) => Ok(py.None()),
         Ok(Some(json)) => {
-            let value: deno_core::serde_json::Value = deno_core::serde_json::from_str(&json)
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            let value: serde_json::Value =
+                serde_json::from_str(&json).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
             Ok(pythonize::pythonize(py, &value)?.unbind())
         }
         Err(err) => Err(to_pyerr(py, err)),
@@ -148,15 +141,9 @@ impl Page {
             .map(|found| found.into_iter().map(Element).collect())
     }
 
-    /// Navigate to `url` in a fresh isolate, fetching and loading the document.
+    /// Navigate to `url`, fetching and loading the document.
     async fn goto(&self, url: String) -> PyResult<()> {
         let outcome = self.0.goto(&url).await;
-        Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
-    }
-
-    /// Load `html` into the document and initialize htmx, same-document.
-    async fn load(&self, html: String) -> PyResult<()> {
-        let outcome = self.0.load(&html).await;
         Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
     }
 
@@ -283,9 +270,8 @@ impl Element {
     async fn trigger(&self, event: String, event_init: Option<Py<PyAny>>) -> PyResult<()> {
         let event_init = match event_init {
             Some(obj) => {
-                let value = Python::attach(|py| {
-                    pythonize::depythonize::<deno_core::serde_json::Value>(obj.bind(py))
-                })?;
+                let value =
+                    Python::attach(|py| pythonize::depythonize::<serde_json::Value>(obj.bind(py)))?;
                 Some(value)
             }
             None => None,

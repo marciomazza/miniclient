@@ -1,75 +1,42 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use async_trait::async_trait;
-use deno_core::JsBuffer;
-use deno_core::OpState;
-use deno_core::ToJsBuffer;
-use deno_core::op2;
-use deno_core::serde_json;
-use deno_error::JsErrorBox;
-use pyo3::Bound;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use pyo3_async_runtimes::TaskLocals;
-use serde::{Deserialize, Serialize};
 
-/// Matches the dict shape `_fetch_op` already accepts in `runtime.py` --
-/// `headers` is a plain object there, unlike the response side (see `FetchResponse`), because
-/// nothing on the Python side needs duplicate request header names.
-///
-/// `body` is `JsBuffer`, not `Vec<u8>`: `bootstrap.js` always sends it as a `Uint8Array`
-/// (never a plain JS array of numbers), and `serde_v8` only accepts that shape through its
-/// "magic" buffer types -- a plain `Vec<u8>` field expects an `Array` and throws on a
-/// `Uint8Array`.
-#[derive(Deserialize)]
+/// One request hop, in the dict shape `_fetch_op` accepts in `fetch.py`. `headers` is a plain
+/// map, since nothing on the Python side needs duplicate request header names.
+#[derive(Clone, Debug)]
 pub struct FetchRequest {
     pub id: String,
     pub url: String,
     pub method: String,
-    #[serde(default)]
     pub headers: HashMap<String, String>,
-    #[serde(default)]
-    pub body: Option<JsBuffer>,
+    pub body: Option<Vec<u8>>,
 }
 
-/// Matches the dict shape `_fetch_op` already returns. `headers` is a list of
-/// pairs, not an object, because a response can carry the same header name twice (e.g.
-/// `Set-Cookie`).
-///
-/// `body` is `ToJsBuffer` so `serde_v8` hands the bytes to V8 as an `ArrayBuffer` instead of
-/// materialising one JS number per byte -- every page load and htmx swap goes through here.
-#[derive(Serialize)]
+/// What `_fetch_op` returns. `headers` is a list of pairs, since a response can carry the same
+/// header name twice (e.g. `Set-Cookie`).
+#[derive(Clone, Debug)]
 pub struct FetchResponse {
     pub status: u16,
-    #[serde(rename = "statusText")]
     pub status_text: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<ToJsBuffer>,
+    pub body: Option<Vec<u8>>,
     pub url: String,
 }
 
-/// Shape `node-fs.js`'s `statSync` expects back from `op_fs_stat`.
-#[derive(Serialize, Deserialize)]
-pub struct FsStatResult {
-    #[serde(rename = "isDirectory")]
-    pub is_directory: bool,
-}
-
-/// The transport `op_fetch_hop`/`op_fetch_abort` dispatch to, stored in `OpState`
-/// as `Rc<dyn FetchBackend>` before JS first reaches one of those ops. Production installs
-/// `PythonFetchBackend` (bridges to `httpx` in `runtime.py`); tests install an in-memory mock,
-/// so the JS-observable fetch suites need no Python. (The fs ops hit the real filesystem
-/// natively and need nothing here.)
+/// The transport the page's requests go to. Production installs `PythonFetchBackend` (httpx in
+/// `fetch.py`); tests install an in-memory mock, so the fetch suites need no Python.
 #[async_trait(?Send)]
 pub trait FetchBackend: Send {
-    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, JsErrorBox>;
-    fn abort(&self, request_id: &str) -> Result<(), JsErrorBox>;
+    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, String>;
+    fn abort(&self, request_id: &str) -> Result<(), String>;
 }
 
 /// The Python callables plus the `TaskLocals` (event loop + context) `fetch` needs to await a
-/// Python coroutine from the isolate thread.
+/// Python coroutine from the engine thread.
 pub struct PythonFetchBackend {
     pub fetch: Py<PyAny>,
     pub fetch_locals: TaskLocals,
@@ -78,42 +45,34 @@ pub struct PythonFetchBackend {
 
 #[async_trait(?Send)]
 impl FetchBackend for PythonFetchBackend {
-    /// Bridges to a Python coroutine via `pyo3_async_runtimes::into_future_with_locals` -- the
-    /// mechanism the seam calls for, not a hand-rolled channel.
-    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, JsErrorBox> {
+    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, String> {
         let future = Python::attach(|py| -> PyResult<_> {
             let dict = fetch_request_to_pydict(py, &req)?;
             let coro = self.fetch.bind(py).call1((dict,))?;
             pyo3_async_runtimes::into_future_with_locals(&self.fetch_locals, coro)
         })
-        .map_err(py_err_to_js)?;
-        let result = future.await.map_err(py_err_to_js)?;
-        Python::attach(|py| pyobj_to_fetch_response(result.bind(py))).map_err(py_err_to_js)
+        .map_err(|e| e.to_string())?;
+        let result = future.await.map_err(|e| e.to_string())?;
+        Python::attach(|py| pyobj_to_fetch_response(result.bind(py))).map_err(|e| e.to_string())
     }
 
-    fn abort(&self, request_id: &str) -> Result<(), JsErrorBox> {
+    fn abort(&self, request_id: &str) -> Result<(), String> {
         Python::attach(|py| self.fetch_abort.call1(py, (request_id.to_string(),)))
-            .map_err(py_err_to_js)?;
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 }
 
-/// Lets an `Arc<dyn FetchBackend + Send + Sync>` -- the shape `Page` holds so it can
-/// re-install the same backend into every realm a navigation creates -- go straight into
-/// `Runtime::send_install_fetch_backend`'s `Box<dyn FetchBackend>` without a bespoke wrapper.
+/// Lets the `Arc` a `Page` holds go wherever a `FetchBackend` is expected.
 #[async_trait(?Send)]
 impl FetchBackend for std::sync::Arc<dyn FetchBackend + Send + Sync> {
-    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, JsErrorBox> {
+    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, String> {
         (**self).fetch(req).await
     }
 
-    fn abort(&self, request_id: &str) -> Result<(), JsErrorBox> {
+    fn abort(&self, request_id: &str) -> Result<(), String> {
         (**self).abort(request_id)
     }
-}
-
-fn py_err_to_js(err: PyErr) -> JsErrorBox {
-    JsErrorBox::generic(err.to_string())
 }
 
 fn fetch_request_to_pydict<'py>(
@@ -141,380 +100,7 @@ fn pyobj_to_fetch_response(obj: &Bound<'_, PyAny>) -> PyResult<FetchResponse> {
         status: obj.get_item("status")?.extract()?,
         status_text: obj.get_item("statusText")?.extract()?,
         headers: obj.get_item("headers")?.extract()?,
-        body: obj
-            .get_item("body")?
-            .extract::<Option<Vec<u8>>>()?
-            .map(ToJsBuffer::from),
+        body: obj.get_item("body")?.extract()?,
         url: obj.get_item("url")?.extract()?,
     })
-}
-
-fn fetch_backend(state: &OpState) -> Rc<dyn FetchBackend> {
-    state.borrow::<Rc<dyn FetchBackend>>().clone()
-}
-
-#[op2]
-#[serde]
-pub async fn op_fetch_hop(
-    state: Rc<RefCell<OpState>>,
-    #[serde] req: FetchRequest,
-) -> Result<FetchResponse, JsErrorBox> {
-    let backend = fetch_backend(&state.borrow());
-    backend.fetch(req).await
-}
-
-#[op2(fast)]
-pub fn op_fetch_abort(state: &mut OpState, #[string] request_id: String) -> Result<(), JsErrorBox> {
-    fetch_backend(state).abort(&request_id)
-}
-
-// Not `fast`: V8's fast-call ABI only accepts primitive returns, not this and `op_fs_read`'s
-// `serde_v8` struct/buffer -- still runs natively on the isolate thread either way.
-#[op2]
-#[serde]
-pub fn op_fs_stat(#[string] path: String) -> Result<FsStatResult, JsErrorBox> {
-    // Missing path -> not a directory, no error (`is_dir` swallows the stat error).
-    let is_directory = std::path::Path::new(&path).is_dir();
-    Ok(FsStatResult { is_directory })
-}
-
-#[op2]
-#[serde]
-pub fn op_fs_read(#[string] path: String) -> Result<ToJsBuffer, JsErrorBox> {
-    std::fs::read(&path)
-        .map(Into::into)
-        .map_err(|e| JsErrorBox::generic(format!("{path}: {e}")))
-}
-
-/// Callables `op_call_rust` dispatches to, letting a `cargo test` suite bind a JS global
-/// straight to a Rust closure.
-#[derive(Default)]
-pub struct RustFunctions(Vec<Box<dyn Fn(Vec<serde_json::Value>) -> serde_json::Value + Send>>);
-
-impl RustFunctions {
-    /// Registers `callable` and returns the id `op_call_rust` will look it up by.
-    pub fn push(
-        &mut self,
-        callable: Box<dyn Fn(Vec<serde_json::Value>) -> serde_json::Value + Send>,
-    ) -> usize {
-        self.0.push(callable);
-        self.0.len() - 1
-    }
-}
-
-/// Dispatches to a callable registered via `register_rust_function` -- the Rust-native analog of
-/// `op_call_python`, minus the JSON round-trip through Python's `json` module.
-#[op2]
-#[serde]
-pub fn op_call_rust(
-    state: &mut OpState,
-    call_id: u32,
-    #[serde] args: Vec<serde_json::Value>,
-) -> Result<serde_json::Value, JsErrorBox> {
-    let funcs = state.borrow::<RustFunctions>();
-    let callable = funcs.0.get(call_id as usize).ok_or_else(|| {
-        JsErrorBox::generic(format!(
-            "op_call_rust: no callable registered at id {call_id}"
-        ))
-    })?;
-    Ok(callable(args))
-}
-
-/// `{url, mode, method, body, headers}` a navigation is requesting, parked in `OpState` until
-/// `runtime::eval`'s top-level promise settles -- see that function's own navigate check. `mode`
-/// mirrors the HTML Standard's own session-history vocabulary, already used by `bootstrap.js`'s
-/// `history` parameter (`navigateDocument`'s `push`/`replace`/`{traverseTo}`).
-pub struct PendingNavigation {
-    pub url: String,
-    pub mode: NavigationMode,
-    pub method: String,
-    pub body: Option<Vec<u8>>,
-    pub headers: HashMap<String, String>,
-}
-
-#[derive(Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub enum NavigationMode {
-    Push,
-    Replace,
-    TraverseTo(i64),
-}
-
-/// Called by JS -- from a plain top-level script or mid-promise-chain, `runtime::eval`'s wrapper
-/// doesn't care which -- to request a navigation. Only records the request; the navigation itself runs
-/// once the current top-level promise settles, never here: constructing a second `JsRuntime`
-/// while this one is still executing corrupts V8's handle-scope bookkeeping.
-#[op2]
-pub fn op_request_navigation(
-    state: &mut OpState,
-    #[string] url: String,
-    #[serde] mode: NavigationMode,
-    #[string] method: Option<String>,
-    #[buffer] body: Option<JsBuffer>,
-    #[serde] headers: Option<HashMap<String, String>>,
-) {
-    state.put(PendingNavigation {
-        url,
-        mode,
-        method: method.unwrap_or_else(|| "GET".to_string()),
-        body: body.map(|b| b.to_vec()),
-        headers: headers.unwrap_or_default(),
-    });
-}
-
-/// CSPRNG bytes for `crypto.getRandomValues` -- this runtime has no other entropy source.
-#[op2]
-#[serde]
-pub fn op_crypto_random_bytes(#[number] len: usize) -> Result<ToJsBuffer, JsErrorBox> {
-    let mut buf = vec![0u8; len];
-    getrandom::fill(&mut buf).map_err(|e| JsErrorBox::generic(e.to_string()))?;
-    Ok(buf.into())
-}
-
-/// `crypto.randomUUID` -- v4 (random) UUID, CSPRNG-backed via the `uuid` crate.
-#[op2]
-#[string]
-pub fn op_crypto_random_uuid() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::ffi::CString;
-
-    use deno_core::{JsRuntime, RuntimeOptions};
-    use pyo3::types::PyModule;
-
-    use super::*;
-
-    /// Runs `script`, reads one expression back out as a string -- same trick as
-    /// `snapshot.rs`'s `eval_in_snapshot`, but against a live (non-snapshot) runtime.
-    fn eval_string(js: &mut JsRuntime, expr: &str) -> String {
-        let value = js.execute_script("<test>", expr.to_string()).unwrap();
-        deno_core::scope!(scope, js);
-        deno_core::v8::Local::new(scope, value).to_rust_string_lossy(scope)
-    }
-
-    fn bare_runtime() -> JsRuntime {
-        crate::runtime::init_platform();
-        JsRuntime::new(RuntimeOptions {
-            startup_snapshot: Some(crate::snapshot::DEFAULT_SNAPSHOT),
-            extensions: crate::runtime::extensions(),
-            ..Default::default()
-        })
-    }
-
-    /// A Python module with one function per test fixture, so each test can grab just the
-    /// callable it needs without repeating `PyModule::from_code` boilerplate.
-    fn fixtures(py: Python<'_>) -> Bound<'_, PyModule> {
-        PyModule::from_code(
-            py,
-            &CString::new(
-                r#"
-calls = []
-
-def fetch_abort_impl(request_id):
-    calls.append(request_id)
-
-async def fetch_impl(req):
-    import asyncio
-    await asyncio.sleep(0)
-    return {
-        "status": 201,
-        "statusText": "Created",
-        "headers": [("content-type", "application/json")],
-        "body": b"async-body",
-        "url": req["url"],
-    }
-
-async def fetch_list_headers_impl(req):
-    return {
-        "status": 200,
-        "statusText": "OK",
-        "headers": [["content-type", "text/html"]],
-        "body": b"",
-        "url": req["url"],
-    }
-"#,
-            )
-            .unwrap(),
-            &CString::new("ops_test_fixtures.py").unwrap(),
-            &CString::new("ops_test_fixtures").unwrap(),
-        )
-        .unwrap()
-    }
-
-    fn host_ops(
-        fixtures: &Bound<'_, PyModule>,
-        fetch: &str,
-        locals: TaskLocals,
-    ) -> Rc<dyn FetchBackend> {
-        let get = |name: &str| fixtures.getattr(name).unwrap().into();
-        Rc::new(PythonFetchBackend {
-            fetch: get(fetch),
-            fetch_locals: locals,
-            fetch_abort: get("fetch_abort_impl"),
-        })
-    }
-
-    /// A `TaskLocals` pointing at a real asyncio loop, run to completion on its own thread --
-    /// `op_fetch_hop` needs somewhere to actually schedule the Python coroutine it awaits.
-    fn running_event_loop(py: Python<'_>) -> PyResult<TaskLocals> {
-        let asyncio = py.import("asyncio")?;
-        let event_loop: Py<PyAny> = asyncio.call_method0("new_event_loop")?.into();
-        let for_thread = event_loop.clone_ref(py);
-        std::thread::spawn(move || {
-            Python::attach(|py| {
-                let asyncio = py.import("asyncio").unwrap();
-                asyncio
-                    .call_method1("set_event_loop", (for_thread.bind(py),))
-                    .unwrap();
-                for_thread.bind(py).call_method0("run_forever").unwrap();
-            });
-        });
-        Ok(TaskLocals::new(event_loop.into_bound(py)))
-    }
-
-    #[test]
-    fn fs_stat_and_fs_read_hit_the_real_filesystem() {
-        let mut js = bare_runtime();
-        let dir = std::env::temp_dir();
-        let file = dir.join(format!("miniclient-fs-op-{}.txt", std::process::id()));
-        std::fs::write(&file, b"file-contents").unwrap();
-
-        assert_eq!(
-            eval_string(
-                &mut js,
-                &format!(
-                    "String(Deno.core.ops.op_fs_stat({:?}).isDirectory)",
-                    dir.to_str().unwrap()
-                )
-            ),
-            "true"
-        );
-        assert_eq!(
-            eval_string(
-                &mut js,
-                &format!(
-                    "Array.from(new Uint8Array(Deno.core.ops.op_fs_read({:?}))).map(b => String.fromCharCode(b)).join('')",
-                    file.to_str().unwrap()
-                )
-            ),
-            "file-contents"
-        );
-        std::fs::remove_file(&file).ok();
-    }
-
-    #[test]
-    fn fetch_abort_round_trips_to_python() {
-        let mut js = bare_runtime();
-        let fixtures_module: Py<PyModule> = Python::attach(|py| {
-            let fixtures = fixtures(py);
-            let locals = running_event_loop(py).unwrap();
-            js.op_state()
-                .borrow_mut()
-                .put(host_ops(&fixtures, "fetch_impl", locals));
-            fixtures.unbind()
-        });
-        // op_fetch_abort has no return value worth reading back -- the Python-side `calls`
-        // list (recorded by `fetch_abort_impl`) is the only observable effect.
-        js.execute_script("<test>", "Deno.core.ops.op_fetch_abort('some-id');")
-            .unwrap();
-        Python::attach(|py| {
-            let calls: Vec<String> = fixtures_module
-                .getattr(py, "calls")
-                .unwrap()
-                .extract(py)
-                .unwrap();
-            assert_eq!(calls, vec!["some-id".to_string()]);
-        });
-    }
-
-    /// One `op_fetch_hop` answered by the Python fixture `fetch`; returns `describe`
-    /// evaluated on the response, or the rejection's message.
-    fn fetch_through(fetch: &str, describe: &str) -> String {
-        let mut js = bare_runtime();
-        Python::attach(|py| {
-            let fixtures = fixtures(py);
-            let locals = running_event_loop(py).unwrap();
-            js.op_state()
-                .borrow_mut()
-                .put(host_ops(&fixtures, fetch, locals));
-        });
-        // Invoking an async op (even just to enqueue its future) needs an ambient Tokio
-        // context, same as the real isolate thread's `tokio.block_on` in `runtime.rs` --
-        // so the call that triggers `op_fetch_hop` and the event-loop drive both go inside one.
-        let tokio = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        tokio.block_on(async {
-            js.execute_script(
-                "<test>",
-                format!(
-                    r#"
-                    globalThis.__result = null;
-                    Deno.core.ops.op_fetch_hop({{id: 'r1', url: 'http://x/', method: 'GET', headers: {{}}, body: null}})
-                        .then((r) => {{ globalThis.__result = {describe}; }}, (e) => {{ globalThis.__result = e.message; }});
-                    "#
-                ),
-            )
-            .unwrap();
-            js.run_event_loop(deno_core::PollEventLoopOptions::default())
-                .await
-                .unwrap();
-        });
-        eval_string(&mut js, "globalThis.__result")
-    }
-
-    #[test]
-    fn fetch_bridges_to_a_python_coroutine() {
-        assert_eq!(
-            fetch_through(
-                "fetch_impl",
-                "`${r.status} ${r.headers[0][1]} ${Array.from(new Uint8Array(r.body)).map(b => String.fromCharCode(b)).join('')}`"
-            ),
-            "201 application/json async-body"
-        );
-    }
-
-    /// Header pairs as lists don't extract as `(String, String)`; that must fail the fetch,
-    /// not deliver a response with no headers.
-    #[test]
-    fn fetch_rejects_a_response_with_malformed_headers() {
-        let result = fetch_through("fetch_list_headers_impl", "`${r.headers.length} headers`");
-        assert_ne!(result, "0 headers");
-    }
-
-    #[test]
-    fn crypto_ops_produce_random_bytes_and_a_uuid() {
-        let mut js = bare_runtime();
-
-        assert_eq!(
-            eval_string(
-                &mut js,
-                "new Uint8Array(Deno.core.ops.op_crypto_random_bytes(16)).length",
-            ),
-            "16"
-        );
-        // Two draws must differ -- a constant RNG would collide here.
-        assert_ne!(
-            eval_string(
-                &mut js,
-                "new Uint8Array(Deno.core.ops.op_crypto_random_bytes(16)).join()"
-            ),
-            eval_string(
-                &mut js,
-                "new Uint8Array(Deno.core.ops.op_crypto_random_bytes(16)).join()"
-            ),
-        );
-
-        let uuid = eval_string(&mut js, "Deno.core.ops.op_crypto_random_uuid()");
-        assert_eq!(uuid.len(), 36);
-        assert_eq!(uuid.chars().filter(|&c| c == '-').count(), 4);
-        assert_ne!(
-            uuid,
-            eval_string(&mut js, "Deno.core.ops.op_crypto_random_uuid()")
-        );
-    }
 }

@@ -242,7 +242,7 @@
 
     // Replaces globalThis.fetch with the recording bridge that routes through
     // the Python-backed _origFetch.  Called by helpers.js at test setup time,
-    // after bootstrap.js has installed the real Python-backed fetch.
+    // after the page has its own fetch, backed by the fetch backend.
     globalThis.installFetchMock = function installFetchMock() {
         if (!_origFetch) {
             _origFetch = globalThis.fetch;

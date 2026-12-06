@@ -19,11 +19,9 @@ jobs:
         include:
           - runner: ubuntu-latest
             target: x86_64
-            node: linux-x64
           # Docker on Apple Silicon runs linux/arm64 containers.
           - runner: ubuntu-24.04-arm
             target: aarch64
-            node: linux-arm64
           - runner: macos-15
             target: aarch64
     runs-on: ${{ matrix.runner }}
@@ -32,34 +30,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.15"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      # On Linux, maturin-action builds inside the manylinux container, which setup-node above
-      # cannot reach -- so build.rs would find no npm there. before-script-linux runs inside it.
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           args: --release --out dist --interpreter 3.15
           manylinux: 2_28
           sccache: true
-          before-script-linux: |
-            set -eux
-            NODE=node-v24.20.0-${{ matrix.node }}
-            curl -fsSL "https://nodejs.org/dist/v24.20.0/$NODE.tar.xz" | tar -xJ -C /opt
-            ln -sf "/opt/$NODE/bin/node" /usr/local/bin/node
-            ln -sf "/opt/$NODE/bin/npm" /usr/local/bin/npm
-            ln -sf "/opt/$NODE/bin/npx" /usr/local/bin/npx
-            node --version && npm --version
-      - name: Wheel must carry V8 and fit PyPI's 100MB limit
+      - name: Wheel must carry Servo and fit PyPI's 100MB limit
         shell: bash
         run: |
           ls -l dist/
           for w in dist/*.whl; do
             size=$(wc -c < "$w")
             echo "$w: $size bytes"
-            # A wheel without V8 statically linked is a few hundred KB, not tens of MB.
-            test "$size" -gt 5000000 || { echo "wheel too small -- V8 not linked?"; exit 1; }
+            # A wheel without Servo statically linked is a few hundred KB, not tens of MB.
+            test "$size" -gt 5000000 || { echo "wheel too small -- Servo not linked?"; exit 1; }
             test "$size" -lt 100000000 || { echo "wheel over PyPI per-file limit"; exit 1; }
           done
       - name: Wheel must carry the MPL notice
@@ -77,10 +62,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - run: npm ci
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist

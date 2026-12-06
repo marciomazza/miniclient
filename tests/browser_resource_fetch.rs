@@ -1,11 +1,8 @@
-//! `<script src>`/`<link rel=stylesheet>` real-network resource fetching under jsdom, routed
-//! through its `resources`/`requestInterceptor` option to `browser::Page`'s own
+//! `<script src>`/`<link rel=stylesheet>` fetching through `browser::Page`'s own
 //! `FetchBackend` -- driven by `MockFetchBackend`, no pyo3/Python involved.
 //!
-//! All requests target the page's own origin (`http://localhost/`) rather than a cross-origin
-//! URL: `<script>` fetches run in CORS mode by spec and would otherwise be blocked by jsdom's
-//! Same-Origin Policy check -- a real, correct check living above our patch boundary, not
-//! something this suite is testing.
+//! All requests target the page's own origin (`http://localhost/`), so no CORS rule decides
+//! the outcome; those rules are Servo's, not something this suite is testing.
 
 mod common;
 
