@@ -16,7 +16,7 @@ from miniclient.fetch import _make_fetch_op, new_client
 
 class AsyncPage(NativePage):
     """Async-facing page: a `Page` native extended with the httpx client/fetch backend
-    its ops call into. Every other method (`find`, `find_all`, `goto`, `load`, `eval`,
+    its ops call into. Every other method (`find`, `find_all`, `goto`, `eval`,
     `close`) is inherited straight from the native class.
     """
 
@@ -224,10 +224,6 @@ class Page:
     def goto(self, url: str) -> None:
         """Fetch url, load the full document, and process htmx."""
         self._loop.run_until_complete(self._async.goto(url))
-
-    def load(self, html: str) -> None:
-        """Load HTML into the document and initialize htmx."""
-        self._loop.run_until_complete(self._async.load(html))
 
     def close(self) -> None:
         if self._closed:

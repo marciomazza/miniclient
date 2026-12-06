@@ -14,15 +14,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          # Bust the old cache: it stored v8 as "built" but without librusty_v8.a,
-          # so linking failed. Bump this suffix again if it re-poisons.
-          key: v2-lint
+          key: v3-lint
       - run: uv sync
       - run: uv run prek run --all-files
 
@@ -37,16 +32,11 @@ jobs:
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           bash scripts/setup-vendor-htmx.sh
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          # Same v8-without-librusty_v8.a poisoning as the lint job; bump to bust.
-          key: v2-test
-      # chromium_golden reads its corpus from WPT files in vendor/jsdom, which CI does not fetch.
-      - run: cargo test -- --skip chromium_golden
+          key: v3-test
+      - run: cargo test
       - run: uv sync
       - run: uv run pytest tests/ -n auto --cov-report=term-missing
       - uses: codecov/codecov-action@v5

@@ -10,10 +10,28 @@ pub mod htmx_fetch_mock;
 pub use _miniclient::runtime::Runtime;
 use _miniclient::runtime::{EvalError, EvalOutcome, Wait};
 
-/// No `install_host_ops()`: fetch and fs are unavailable, but the default snapshot's jsdom
-/// `document`, `Buffer`, timers and deno_web globals are all live from construction.
+/// No fetch backend: only resource mounts answer requests, but the blank page
+/// is loaded and scriptable from construction.
 pub fn runtime() -> Runtime {
     Runtime::new("{}")
+}
+
+/// Runs the scripts at `srcs` in order, each finished before the next starts.
+#[allow(dead_code)]
+pub fn load_scripts(rt: &Runtime, srcs: &[&str]) {
+    let srcs = serde_json::to_string(srcs).expect("URLs serialize");
+    rt.run_promise(&format!(
+        "(async () => {{
+           for (const src of {srcs})
+             await new Promise((resolve, reject) => {{
+               const script = document.createElement('script');
+               script.src = src;
+               script.onload = resolve;
+               script.onerror = () => reject(new Error('failed to load ' + src));
+               document.head.append(script);
+             }});
+         }})()"
+    ));
 }
 
 /// Lets tests write `rt.eval::<T>(src)` / `rt.eval_promise::<T>(src)`. Each snippet is wrapped in a

@@ -122,17 +122,12 @@ page.eval(
 
 ## Loading pages
 
-Load content either via a real request, or directly as raw HTML:
+Load a page through a real request, as a browser would:
 
 ```python
 # Fetch a URL, load the full document, and process htmx (real request via httpx_transport/network)
 page.goto("http://localhost/page")
-
-# Load raw HTML directly into the document body, no request involved
-page.load("<p id='msg'>hello</p>")
 ```
-
-Each call to `load()` replaces the previous body entirely.
 
 A new page starts blank at `http://localhost/`. Its first `goto()` reuses that page's JavaScript
 realm instead of booting another, so anything `eval()` defined on `window` before it (globals,

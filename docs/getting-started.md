@@ -43,7 +43,7 @@ through `eval()`:
 from miniclient.browser import Browser, Page
 
 with Page(Browser()) as page:
-    page.load("<h1 id='greeting'>Hello</h1>")
+    page.eval("document.body.innerHTML = `<h1 id='greeting'>Hello</h1>`")
     print(page.eval("document.getElementById('greeting').textContent"))
     page.eval("document.getElementById('greeting').textContent = 'Hi!'")
     print(page.find("#greeting").text)

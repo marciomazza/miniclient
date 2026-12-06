@@ -11,9 +11,6 @@ coverage.json
 coverage.xml
 htmlcov
 .hypothesis
-node_modules
-js/_generated
-python/miniclient/_vendor
 .pi
 zz
 .jj

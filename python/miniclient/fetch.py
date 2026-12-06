@@ -7,7 +7,7 @@ import httpx2 as httpx
 
 
 def new_client(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
-    # One wire hop per call: redirects, cookies and credentials are the page's (JSDOMDispatcher's)
+    # One wire hop per call: redirects, cookies and credentials are the page's (Servo's)
     # job. httpx's own jar would otherwise overwrite the Cookie header the page decided on.
     client = httpx.AsyncClient(transport=transport)
     client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))

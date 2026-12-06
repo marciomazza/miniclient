@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use _miniclient::ops::{FetchBackend, FetchRequest, FetchResponse};
 use _miniclient::runtime::Runtime;
 use async_trait::async_trait;
-use deno_error::JsErrorBox;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -115,7 +114,7 @@ impl HtmxFetchMock {
             .cloned()
     }
 
-    fn dispatch(&self, method: &str, url: &str) -> Result<FetchResponse, JsErrorBox> {
+    fn dispatch(&self, method: &str, url: &str) -> Result<FetchResponse, String> {
         if let Some(entry) = self.find_seq_match(method, url) {
             return Ok(FetchResponse {
                 status: entry.status,
@@ -125,7 +124,7 @@ impl HtmxFetchMock {
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
-                body: Some(entry.body.clone().into_bytes().into()),
+                body: Some(entry.body.clone().into_bytes()),
                 url: url.to_string(),
             });
         }
@@ -141,7 +140,7 @@ impl HtmxFetchMock {
                 entry.used = true;
             }
             if entry.is_error {
-                return Err(JsErrorBox::generic(entry.error_msg.clone()));
+                return Err(entry.error_msg.clone());
             }
             return Ok(FetchResponse {
                 status: entry.status,
@@ -151,13 +150,11 @@ impl HtmxFetchMock {
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
-                body: Some(entry.body.clone().into_bytes().into()),
+                body: Some(entry.body.clone().into_bytes()),
                 url: url.to_string(),
             });
         }
-        Err(JsErrorBox::generic(format!(
-            "mock: no route for {method} {url}"
-        )))
+        Err(format!("mock: no route for {method} {url}"))
     }
 
     fn op_register(&self, args: &[Value]) -> Value {
@@ -269,7 +266,7 @@ impl HtmxFetchMock {
 
 #[async_trait(?Send)]
 impl FetchBackend for HtmxFetchMock {
-    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, JsErrorBox> {
+    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, String> {
         let method = req.method.to_uppercase();
         // Gate on a matching sequential entry's release queue before dispatching, so
         // `fetchMock.mockSequentialResponses(...).next()` controls exactly when a pending
@@ -289,7 +286,7 @@ impl FetchBackend for HtmxFetchMock {
             // race it.
             let outcome = tokio::select! {
                 biased;
-                _ = rx => Err(JsErrorBox::generic("mock: request aborted")),
+                _ = rx => Err("mock: request aborted".to_string()),
                 _ = gate.recv() => Ok(()),
             };
             drop(gate);
@@ -303,7 +300,7 @@ impl FetchBackend for HtmxFetchMock {
         self.dispatch(&method, &req.url)
     }
 
-    fn abort(&self, request_id: &str) -> Result<(), JsErrorBox> {
+    fn abort(&self, request_id: &str) -> Result<(), String> {
         if let Some(tx) = self
             .0
             .inflight

@@ -8,10 +8,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use _miniclient::browser::Page;
 use _miniclient::ops::{FetchBackend, FetchRequest, FetchResponse};
 use _miniclient::runtime::Runtime;
 use async_trait::async_trait;
-use deno_error::JsErrorBox;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -87,6 +87,10 @@ impl MockFetchBackend {
         )
     }
 
+    pub fn html(&self, url: &str, body: &str) -> &Self {
+        self.reply(url, 200, &[("content-type", "text/html")], body.as_bytes())
+    }
+
     pub fn text(&self, url: &str, body: &str) -> &Self {
         self.reply(url, 200, &[("content-type", "text/plain")], body.as_bytes())
     }
@@ -138,7 +142,7 @@ impl MockFetchBackend {
 
 #[async_trait(?Send)]
 impl FetchBackend for MockFetchBackend {
-    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, JsErrorBox> {
+    async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, String> {
         self.0
             .requests
             .lock()
@@ -159,7 +163,7 @@ impl FetchBackend for MockFetchBackend {
                 .or_else(|| routes.get(&req.url))
                 .cloned()
         }
-        .ok_or_else(|| JsErrorBox::generic(format!("mock: no route for {}", req.url)))?;
+        .ok_or_else(|| format!("mock: no route for {}", req.url))?;
         match route {
             Route::Hang => {
                 let (tx, rx) = oneshot::channel();
@@ -170,12 +174,7 @@ impl FetchBackend for MockFetchBackend {
                     .insert(req.id.clone(), tx);
                 // Wakes with an error the moment abort() drops the sender.
                 let _ = rx.await;
-                self.0
-                    .aborted
-                    .lock()
-                    .expect("mock lock poisoned")
-                    .push(req.id.clone());
-                Err(JsErrorBox::generic("mock: request aborted"))
+                Err("mock: request aborted".to_string())
             }
             Route::Reply {
                 status,
@@ -200,29 +199,59 @@ impl FetchBackend for MockFetchBackend {
                     status,
                     status_text: String::new(),
                     headers,
-                    body: Some(body.into()),
+                    body: Some(body),
                     url: req.url,
                 })
             }
         }
     }
 
-    fn abort(&self, request_id: &str) -> Result<(), JsErrorBox> {
-        // Dropping the sender wakes the pending `rx.await` in `fetch`.
-        self.0
+    fn abort(&self, request_id: &str) -> Result<(), String> {
+        // Dropping the sender wakes the pending `rx.await` in `fetch`, if it is still polled.
+        let hanging = self
+            .0
             .inflight
             .lock()
             .expect("mock lock poisoned")
             .remove(request_id);
+        if hanging.is_some() {
+            self.0
+                .aborted
+                .lock()
+                .expect("mock lock poisoned")
+                .push(request_id.to_string());
+        }
         Ok(())
     }
 }
 
-/// A runtime with the mock installed as its fetch backend.
+/// Where [`runtime_with_mock`] puts its page. Not localhost: a localhost page counts as secure,
+/// so mixed-content rules would block its fetches to other `http://` hosts.
+pub const APP_URL: &str = "http://app.example.com/";
+
+/// A runtime with the mock installed as its fetch backend, showing an empty page at [`APP_URL`].
 pub fn runtime_with_mock(mock: &MockFetchBackend) -> Runtime {
     let rt = Runtime::new("{}");
     rt.send_install_fetch_backend(Arc::new(mock.clone()))
         .blocking_recv()
         .expect("fetch backend installed");
+    mock.html(APP_URL, "");
+    rt.handle()
+        .send_navigate(APP_URL)
+        .blocking_recv()
+        .expect("runtime alive")
+        .expect("the page loads");
+    // Tests count the requests their page makes, not the one that loaded it.
+    mock.0.requests.lock().expect("mock lock poisoned").clear();
     rt
+}
+
+/// Where [`open`] serves its document: the blank page's own URL, so relative URLs in `html`
+/// resolve as they would on it.
+pub const PAGE_URL: &str = "http://localhost/";
+
+/// Navigates `page`, whose fetch backend is `mock`, to a document holding `html`.
+pub async fn open(page: &Page, mock: &MockFetchBackend, html: &str) {
+    mock.html(PAGE_URL, html);
+    page.goto(PAGE_URL).await.expect("the page loads");
 }

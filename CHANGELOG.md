@@ -4,6 +4,13 @@ The main changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Removed
+
+- `Page.load(html)`. Serve the HTML from the app or the fetch backend and call `goto()`, so the
+  page gets its own window as in a browser.
+
 ## [0.3.1]
 
 ### Added

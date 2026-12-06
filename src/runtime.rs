@@ -1,123 +1,44 @@
+//! The page engine: one process-wide Servo on a thread of its own, one `WebView` per
+//! [`Runtime`]. Servo is `!Send` and only advances while that thread spins it, so a `Runtime`
+//! is a handle that sends commands there and receives the answers on channels.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use deno_core::error::{CoreErrorKind, JsError};
-use deno_core::{Extension, JsRuntime, PollEventLoopOptions, RuntimeOptions, v8};
-use tokio::sync::{mpsc, oneshot};
+use dpi::PhysicalSize;
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use servo::{
+    EventLoopWaker, JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest,
+    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, UserContentManager,
+    UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
+};
+use tokio::sync::{Notify, mpsc, oneshot};
+use url::Url;
 
-use crate::ops;
+use crate::ops::{self, FetchRequest};
 
-/// The one script mini always evals at construction (never as an ES module -- there is no
-/// resolver or loader op). Embedded at compile time rather than read from disk: a wheel's
-/// `env!("CARGO_MANIFEST_DIR")` is the build machine's path, absent at runtime. Cargo tracks
-/// this file as a build input, so a checkout still rebuilds on edits.
-const BOOTSTRAP_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/js/bootstrap.js"));
-
-/// Tuned for isolates that live a fraction of a second: TurboFan and native regexp tier-up are
-/// pure compile cost there, and the snapshot's ~37 MB live heap sits right at V8's initial
-/// old-space limit, so without headroom nearly every page runs a major GC. A larger young
-/// generation cuts scavenges. A page running a long hot loop or heavy regexps over big inputs
-/// can opt out via `MINICLIENT_V8_FLAGS`.
-const DEFAULT_V8_FLAGS: &str =
-    "--no-opt --no-regexp-tier-up --min-semi-space-size=16 --initial-old-space-size=128";
-
-/// `MINICLIENT_V8_FLAGS`, when set (even to ""), replaces the defaults instead of adding to them.
-fn v8_flags(env: Option<String>) -> String {
-    env.unwrap_or_else(|| DEFAULT_V8_FLAGS.to_string())
-}
-
-/// Initializes V8 once per process, before any isolate exists. Snapshot builders must call
-/// this too -- their isolates are bound by the same rule.
-// No test guards a regression here -- reverting to new_default_platform reproduces
-// deno_core#952 only as a heisenbug needing hundreds of cycles under real mixed JS load; 3050
-// raw construct/close cycles in a probe never caught it. Upgrade path: an upstream deno_core
-// fix, or a CI-nightly stress job if this ever regresses.
-pub fn init_platform() {
-    static ONCE: OnceLock<()> = OnceLock::new();
-    ONCE.get_or_init(|| {
-        // Must land before v8::Initialize(), which the platform init below triggers.
-        v8::V8::set_flags_from_string(&v8_flags(std::env::var("MINICLIENT_V8_FLAGS").ok()));
-        // Memory Protection Keys (pkeys) are a CPU feature V8's default platform uses to
-        // write-protect its own heap; it demands every V8-touching thread descend from the
-        // one that called v8::Initialize(). Each Runtime owns a thread spawned from whichever
-        // caller got there first, which violates that: V8 then segfaults inside
-        // WasmCodePointerTable::AllocateUninitializedEntry(). The unprotected platform drops
-        // pkeys, giving up one defense-in-depth layer against V8-internal memory-corruption
-        // exploits -- accepted because mini runs local page JS, not untrusted multi-tenant JS.
-        let platform = deno_core::v8::new_unprotected_default_platform(0, false).make_shared();
-        JsRuntime::init_platform(Some(platform));
-    });
-}
-
-/// Order matters: `deno_web` declares `deps = [deno_webidl]`, checked at init time.
-pub(crate) fn extensions() -> Vec<Extension> {
-    vec![
-        deno_webidl::deno_webidl::init(),
-        deno_web::deno_web::init(
-            deno_web::BlobStore::default_arc(),
-            None,
-            false,
-            Default::default(),
-        ),
-        deno_net::deno_net::init(None, None),
-        deno_fetch::deno_fetch::init(deno_fetch::Options::default()),
-        crate::dom_ops::dom_extension(),
-        miniclient_extension(),
-    ]
-}
-
-/// Hand-built rather than via `extension!`: the macro buys nothing for a single fixed
-/// extension and hides what is actually registered.
-pub(crate) fn miniclient_extension() -> Extension {
-    Extension {
-        name: "miniclient",
-        ops: std::borrow::Cow::Owned(vec![
-            ops::op_fetch_hop(),
-            ops::op_fetch_abort(),
-            ops::op_fs_stat(),
-            ops::op_fs_read(),
-            ops::op_call_rust(),
-            ops::op_request_navigation(),
-            ops::op_crypto_random_bytes(),
-            ops::op_crypto_random_uuid(),
-            crate::css::op_css_computed_values(),
-            crate::cssom::op_css_sheet_new(),
-            crate::cssom::op_css_sheet_adopt(),
-            crate::cssom::op_css_sheet_detach(),
-            crate::cssom::op_css_sheet_set_disabled(),
-            crate::cssom::op_css_sheet_replace(),
-            crate::cssom::op_css_rules(),
-            crate::cssom::op_css_rule_insert(),
-            crate::cssom::op_css_rule_delete(),
-            crate::cssom::op_css_find_keyframe(),
-            crate::cssom::op_css_get(),
-            crate::cssom::op_css_set(),
-            crate::cssom::op_css_release(),
-            crate::cssom::op_css_import_loaded(),
-            crate::css::op_css_declarations_text(),
-            crate::css::op_css_declaration_names(),
-            crate::css::op_css_declaration_value(),
-            crate::css::op_css_set_declaration(),
-            crate::css::op_css_remove_declaration(),
-            crate::css::op_css_computed_longhands(),
-            crate::css::op_css_supports(),
-        ]),
-        ..Default::default()
-    }
-}
-
-/// What a script produced, once it is out of V8's hands: JSON text, or nothing at all for
-/// `undefined`/`null`.
+/// What a script produced, as JSON text, or nothing at all for `undefined`/`null`.
 pub type EvalOutcome = Result<Option<String>, EvalError>;
 
-/// A callable `op_call_rust` can dispatch to -- `Sync`, not just `Send`, so `ReplayState` can
-/// clone it into every realm a navigation creates.
-pub type RustCallable =
-    dyn Fn(Vec<deno_core::serde_json::Value>) -> deno_core::serde_json::Value + Send + Sync;
+/// A synchronous Rust function page JS can call by name, see [`Runtime::send_register_rust_function`].
+pub type RustCallable = dyn Fn(Vec<serde_json::Value>) -> serde_json::Value + Send + Sync;
 
-/// A JS `Error` keeps its own three field names all the way to Python; anything else that
-/// can go wrong in an eval is just a message.
+/// The JS exception an eval raised, with the fields of the thrown `Error` when it was one.
+#[derive(Debug)]
+pub struct JsError {
+    pub name: Option<String>,
+    pub message: Option<String>,
+    pub stack: Option<String>,
+    /// `String(exception)`, for a thrown value that is not an `Error`.
+    pub exception_message: String,
+}
+
+/// A JS `Error` keeps its own three field names all the way to Python; anything else that can
+/// go wrong in an eval is just a message.
 #[derive(Debug)]
 pub enum EvalError {
     Js(Box<JsError>),
@@ -132,698 +53,782 @@ pub enum Wait {
     /// Also resolve a returned promise, but not unrelated pending page work -- a script may
     /// legitimately own a long-lived timer.
     Promise,
-    /// Also drain the event loop to idle. For page interactions: a click handler can fire a
-    /// fetch it never returns (htmx's own dispatch does), and the page hasn't settled until
-    /// that is done.
+    /// Also wait until no load, request or short timer is pending. For page interactions: a
+    /// click handler can fire a fetch it never returns (htmx's own dispatch does).
     Settle,
-}
-
-/// Everything Python asks of the isolate thread crosses as one of these. The ops of §4 land
-/// here as further variants, each carrying the channel its answer goes back on.
-enum Command {
-    Close,
-    Eval {
-        source: String,
-        wait: Wait,
-        reply: oneshot::Sender<EvalOutcome>,
-    },
-    RegisterRustFunction {
-        name: String,
-        callable: Arc<RustCallable>,
-        reply: oneshot::Sender<EvalOutcome>,
-    },
-    InstallFetchBackend {
-        backend: Arc<dyn ops::FetchBackend + Send + Sync>,
-        reply: oneshot::Sender<()>,
-    },
-}
-
-/// `JSON.stringify` answers `undefined` for a function, a Symbol or an `undefined` member and
-/// `null` for `NaN`/`Infinity`, each of which would reach Python as a plausible value that is
-/// not what JS had. The replacer throws instead, tagged so a refusal is not read as a throw
-/// from the page's own getters or `toJSON`.
-const MARSHAL_JS: &str = r#"(value) =>
-  JSON.stringify(value, function (key, val) {
-    const fail = (what) => {
-      const at = key === "" ? "the top level" : `key '${key}'`;
-      const error = new TypeError(
-        `cannot marshal ${what} to Python at ${at}: eval returns JSON values`,
-      );
-      error.__miniRefusal = true;
-      throw error;
-    };
-    if (typeof val === "function") fail("a function");
-    if (typeof val === "symbol") fail("a Symbol");
-    if (typeof val === "bigint") fail("a BigInt");
-    if (val === undefined) fail("undefined");
-    if (typeof val === "number" && !Number.isFinite(val)) fail(String(val));
-    // A Map, a typed array, a boxed primitive or any class instance serializes to something
-    // that is not it -- `{}`, an index-keyed object, a bare number. `toJSON` ran already, so
-    // a Date is a string by now and a class that defines one is a plain object.
-    if (val !== null && typeof val === "object") {
-      const proto = Object.getPrototypeOf(val);
-      if (proto !== Object.prototype && proto !== Array.prototype && proto !== null) {
-        fail(`${val.constructor ? val.constructor.name : "an object"} (not a plain object or array)`);
-      }
-      // The replacer is never handed a symbol-keyed value, only the object holding it.
-      // Non-enumerable keys are left alone: JSON drops those whatever their type.
-      const symbols = Object.getOwnPropertySymbols(val).filter((s) =>
-        Object.prototype.propertyIsEnumerable.call(val, s),
-      );
-      if (symbols.length) fail(`a Symbol key (${String(symbols[0].description)})`);
-    }
-    return val;
-  })"#;
-
-/// The tag MARSHAL_JS puts on its own refusals.
-const REFUSAL_TAG: &str = "__miniRefusal";
-
-/// Marshaling happens here, on the isolate thread, so only JSON text ever crosses back.
-fn to_json(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    value: v8::Global<v8::Value>,
-) -> EvalOutcome {
-    deno_core::scope!(scope, js);
-    let value = v8::Local::new(scope, value);
-    if value.is_null_or_undefined() {
-        return Ok(None);
-    }
-    let marshal = v8::Local::new(scope, marshal);
-    let marshal = v8::Local::<v8::Function>::try_from(marshal).expect("the helper is a function");
-    v8::tc_scope!(scope, scope);
-    let recv = v8::undefined(scope).into();
-    match marshal.call(scope, recv, &[value]) {
-        Some(json) => Ok(Some(json.to_rust_string_lossy(scope))),
-        None => Err(match scope.exception() {
-            Some(exception) => match refusal_message(scope, exception) {
-                Some(message) => EvalError::Other(message),
-                // A getter, a `toJSON` or a Proxy trap threw: that is the page's own
-                // exception, and a circular structure is JSON.stringify's own refusal.
-                None => EvalError::Js(JsError::from_v8_exception(scope, exception)),
-            },
-            None => EvalError::Other("marshaling the result to JSON failed".into()),
-        }),
-    }
-}
-
-/// What MARSHAL_JS refused, or `None` when the exception came from the page's own code.
-fn refusal_message(
-    scope: &mut v8::PinScope<'_, '_>,
-    exception: v8::Local<'_, v8::Value>,
-) -> Option<String> {
-    let exception = v8::Local::<v8::Object>::try_from(exception).ok()?;
-    let tag = v8::String::new(scope, REFUSAL_TAG)?;
-    if !exception.get(scope, tag.into())?.is_true() {
-        return None;
-    }
-    let message = v8::String::new(scope, "message")?;
-    Some(
-        exception
-            .get(scope, message.into())?
-            .to_rust_string_lossy(scope),
-    )
-}
-
-/// What handling an eval produced: either its answer, or -- under `allow_navigate`, when JS
-/// requested navigation -- what `Runtime::new`'s loop needs to perform it. Returned
-/// rather than performed here, since only that loop owns `js`/`marshal` outright and can drop
-/// the old isolate before building the new one; doing so here, mid-borrow, would leave two
-/// `JsRuntime`s alive at once and corrupt V8's handle-scope bookkeeping.
-enum EvalStep {
-    Done(Option<String>),
-    Navigate {
-        url: String,
-        host_state_json: String,
-        request_json: String,
-    },
-}
-
-// `rx`/`stop`/`replay` are threaded straight through to the reentrant command loop below --
-// bundling them into a context struct would just move the sprawl, not remove it.
-#[allow(clippy::too_many_arguments)]
-async fn eval(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    source: String,
-    wait: Wait,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    allow_navigate: bool,
-    replay: &mut ReplayState,
-) -> Result<EvalStep, EvalError> {
-    let value = js.execute_script("<eval>", source).map_err(EvalError::Js)?;
-    let value = if wait != Wait::None {
-        let resolve = Box::pin(js.resolve(value));
-        let value = run_with_interleaved_commands(js, marshal, resolve, rx, stop, replay).await?;
-        // The returned promise resolving only means *that* chain is done. Drain the isolate's
-        // real event loop -- not a JS-side task counter -- to idle before handing control back.
-        if wait == Wait::Settle {
-            run_event_loop_to_idle(js, marshal, rx, stop, replay).await?;
-        }
-        value
-    } else {
-        value
-    };
-
-    // Checked here, once the top-level promise/script is fully settled -- the first safe
-    // point to act on `op_request_navigation`, regardless of where it was called from.
-    //
-    // `allow_navigate` is false only for a reentrant eval, dispatched while another eval further
-    // up the call stack is still suspended mid-await and holding v8 handles into this isolate
-    // -- navigating there would drop the isolate out from under that suspended frame. Left
-    // untaken, the flag just waits in `OpState` for the top-level eval to find it instead.
-    if allow_navigate
-        && let Some(nav) = js
-            .op_state()
-            .borrow_mut()
-            .try_take::<ops::PendingNavigation>()
-    {
-        // `value` belongs to a document about to be thrown away -- dropped, not marshaled.
-        drop(value);
-        let host_state_json = capture_navigation_host_state(js, marshal, &nav);
-        let request_json = navigation_request_json(&nav);
-        return Ok(EvalStep::Navigate {
-            url: nav.url,
-            host_state_json,
-            request_json,
-        });
-    }
-
-    to_json(js, marshal, value).map(EvalStep::Done)
-}
-
-/// Captures the host state the realm being replaced carries forward -- cookies, and session
-/// history folded through `nav.mode` the same way `bootstrap.js`'s own `navigateDocument` used
-/// to before a navigation replaced that in-realm mechanism. Only reads from the still-alive old
-/// isolate; the navigation itself (dropping it) happens elsewhere, see `EvalStep::Navigate`.
-fn capture_navigation_host_state(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    nav: &ops::PendingNavigation,
-) -> String {
-    let (cookies, history) =
-        split_going_from(capture_json(js, marshal, "__mini.goingFrom()").as_deref());
-    let history = history.as_deref().map(|h| apply_navigation_mode(h, nav));
-    host_state_json(cookies.as_deref(), history.as_deref())
-}
-
-/// Pulls the JSON text of `cookies` and `history` out of `__mini.goingFrom()`'s result.
-fn split_going_from(going_from: Option<&str>) -> (Option<String>, Option<String>) {
-    let Some(going_from) = going_from else {
-        return (None, None);
-    };
-    let parts: serde_json::Value =
-        serde_json::from_str(going_from).expect("goingFrom() must return valid JSON");
-    let take = |key: &str| parts.get(key).map(|v| v.to_string());
-    (take("cookies"), take("history"))
-}
-
-/// The `{cookies, history}` shell `__HOST_STATE__` expects, built by
-/// `capture_navigation_host_state`. `cookies`/`history` are already
-/// marshaled JSON text, so splicing them in skips a parse-then-reserialize round trip.
-fn host_state_json(cookies: Option<&str>, history: Option<&str>) -> String {
-    format!(
-        r#"{{"cookies":{},"history":{}}}"#,
-        cookies.unwrap_or("null"),
-        history.unwrap_or("null"),
-    )
-}
-
-/// Runs `source` (a mini-authored script, never page content) and returns its marshaled JSON --
-/// panics on failure, since a throw here is a bug in that script, not something to recover from.
-fn capture_json(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    source: &str,
-) -> Option<String> {
-    let value = js
-        .execute_script("<navigate-capture>", source.to_string())
-        .unwrap_or_else(|e| panic!("{source} failed: {e}"));
-    to_json(js, marshal, value).unwrap_or_else(|e| panic!("{source} failed to marshal: {e:?}"))
-}
-
-/// The request the self-fetch in `bootstrap.js`'s `__NAVIGATION_BOOT__` block reissues.
-fn navigation_request_json(nav: &ops::PendingNavigation) -> String {
-    deno_core::serde_json::json!({
-        "method": nav.method,
-        "body": nav.body,
-        "headers": nav.headers,
-    })
-    .to_string()
-}
-
-/// Applies `nav.mode` to `sessionEntries()`'s `{entries, current}` JSON the way
-/// `bootstrap.js`'s `navigateDocument` used to: `push` appends (dropping anything ahead of
-/// `current`), `replace` overwrites the current entry, `traverseTo(idx)` just moves `current`
-/// -- entries and any `pushState` state on them are left alone.
-fn apply_navigation_mode(history_json: &str, nav: &ops::PendingNavigation) -> String {
-    let mut history: deno_core::serde_json::Value = deno_core::serde_json::from_str(history_json)
-        .expect("sessionEntries() must return valid JSON");
-    let current = history["current"]
-        .as_u64()
-        .expect("sessionEntries().current must be a number") as usize;
-    match &nav.mode {
-        ops::NavigationMode::Push => {
-            let entries = history["entries"]
-                .as_array_mut()
-                .expect("sessionEntries().entries must be an array");
-            entries.truncate(current + 1);
-            entries.push(deno_core::serde_json::json!({"url": nav.url, "state": null}));
-            history["current"] = deno_core::serde_json::json!(current + 1);
-        }
-        ops::NavigationMode::Replace => {
-            history["entries"][current] =
-                deno_core::serde_json::json!({"url": nav.url, "state": null});
-        }
-        ops::NavigationMode::TraverseTo(idx) => {
-            history["current"] = deno_core::serde_json::json!(idx);
-        }
-    }
-    history.to_string()
-}
-
-/// Polls `resolve` to completion the same way a plain `.await` on `with_event_loop_promise`
-/// would, but also drains `rx` in between polls: a Python callback invoked from an in-flight op
-/// (e.g. a mocked fetch transport awaited by `op_fetch_hop`) can call back into another `eval`
-/// on the same runtime without the isolate thread deadlocking on itself, since the command loop
-/// no longer has to fully finish this eval before it can service another one.
-async fn run_with_interleaved_commands<F>(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    mut resolve: std::pin::Pin<Box<F>>,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    replay: &mut ReplayState,
-) -> Result<v8::Global<v8::Value>, EvalError>
-where
-    F: std::future::Future<Output = Result<v8::Global<v8::Value>, Box<JsError>>>,
-{
-    loop {
-        tokio::select! {
-            biased;
-            Some(command) = rx.recv() => {
-                // `allow_navigate: false` -- reentrant, guarantees `None` back (see `handle_command`).
-                let pending = Box::pin(handle_command(js, marshal, command, rx, stop, false, replay)).await;
-                debug_assert!(pending.is_none(), "a reentrant eval must never request a navigation");
-                if *stop {
-                    return Err(EvalError::Other(
-                        "runtime closed while a request was in flight".into(),
-                    ));
-                }
-            }
-            result = js.with_event_loop_promise(&mut resolve, PollEventLoopOptions::default()) => {
-                return result.map_err(|e| match e.into_kind() {
-                    CoreErrorKind::Js(js_error) => EvalError::Js(js_error),
-                    other => EvalError::Other(other.to_string()),
-                });
-            }
-        }
-    }
-}
-
-/// Drains the isolate's event loop to idle (`run_event_loop`, not `with_event_loop_promise`:
-/// no specific promise to resolve, just every pending op/timer), same interleaving as
-/// `run_with_interleaved_commands` for the same reentrancy reason.
-async fn run_event_loop_to_idle(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    replay: &mut ReplayState,
-) -> Result<(), EvalError> {
-    loop {
-        tokio::select! {
-            biased;
-            Some(command) = rx.recv() => {
-                let pending = Box::pin(handle_command(js, marshal, command, rx, stop, false, replay)).await;
-                debug_assert!(pending.is_none(), "a reentrant eval must never request a navigation");
-                if *stop {
-                    return Err(EvalError::Other(
-                        "runtime closed while a request was in flight".into(),
-                    ));
-                }
-            }
-            result = js.run_event_loop(PollEventLoopOptions::default()) => {
-                return result.map_err(|e| match e.into_kind() {
-                    CoreErrorKind::Js(js_error) => EvalError::Js(js_error),
-                    other => EvalError::Other(other.to_string()),
-                });
-            }
-        }
-    }
-}
-
-/// Everything needed to answer a `Command::Eval`'s caller once the top-level loop has performed
-/// the navigation `handle_command` couldn't safely do itself -- see `EvalStep`'s own doc comment.
-struct PendingNavigate {
-    url: String,
-    host_state_json: String,
-    request_json: String,
-    reply: oneshot::Sender<EvalOutcome>,
-}
-
-/// The installed `FetchBackend`/`RustFunctions`, remembered by `Runtime` itself so
-/// every navigation requested from inside the page replays them into the fresh `OpState`, which
-/// starts empty.
-#[derive(Default)]
-struct ReplayState {
-    fetch_backend: Option<Arc<dyn ops::FetchBackend + Send + Sync>>,
-    rust_functions: Vec<(String, Arc<RustCallable>)>,
-}
-
-/// Installs `backend` into `js`'s current `OpState` -- shared by first installation
-/// (`Command::InstallFetchBackend`) and replaying `ReplayState::fetch_backend` after a navigation.
-fn install_fetch_backend_into(
-    js: &mut JsRuntime,
-    backend: &Arc<dyn ops::FetchBackend + Send + Sync>,
-) {
-    let backend: Rc<dyn ops::FetchBackend> = Rc::new(backend.clone());
-    js.op_state().borrow_mut().put(backend);
-}
-
-/// Registers `callable` in `js`'s current `RustFunctions` and evals the `globalThis.name = ...`
-/// binding script -- shared by first registration and navigation-replay. Doesn't touch `replay`
-/// itself: the caller decides whether this binding is worth remembering.
-async fn bind_rust_function(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    name: &str,
-    callable: &Arc<RustCallable>,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    replay: &mut ReplayState,
-) -> EvalOutcome {
-    let index = {
-        let state = js.op_state();
-        let mut state = state.borrow_mut();
-        let callable = callable.clone();
-        state
-            .borrow_mut::<ops::RustFunctions>()
-            .push(Box::new(move |args| (*callable)(args)))
-    };
-    let binding_js = format!(
-        "globalThis.{name} = (...args) => Deno.core.ops.op_call_rust({index}, args); void 0;"
-    );
-    // `allow_navigate: false` -- this is mini's own plumbing script, not a caller-visible eval; a
-    // pending navigation just waits for the next real one to find it.
-    match eval(js, marshal, binding_js, Wait::None, rx, stop, false, replay).await {
-        Ok(EvalStep::Done(value)) => Ok(value),
-        Ok(EvalStep::Navigate { .. }) => {
-            unreachable!("allow_navigate: false never yields Navigate")
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// Replays every remembered `RustFunctions` binding into `js` -- run after every navigation. Not
-/// `fetch_backend`: `boot_jsruntime` already installs that before `bootstrap.js` runs, since a
-/// navigation boot's self-fetch needs it mid-script, before this function gets a turn.
-async fn replay_into(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    replay: &mut ReplayState,
-) {
-    for (name, callable) in replay.rust_functions.clone() {
-        bind_rust_function(js, marshal, &name, &callable, rx, stop, replay)
-            .await
-            .unwrap_or_else(|e| panic!("replaying rust function {name} failed: {e:?}"));
-    }
-}
-
-/// One command's worth of work, shared by the top-level command loop and the reentrant path
-/// in `run_with_interleaved_commands`. Returns `Some` only when a `Command::Eval` (`allow_navigate: true`)
-/// requested a navigation, for the top-level loop to perform it and answer `reply` itself; every
-/// other case answers its own `reply` and returns `None`.
-async fn handle_command(
-    js: &mut JsRuntime,
-    marshal: &v8::Global<v8::Value>,
-    command: Command,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    allow_navigate: bool,
-    replay: &mut ReplayState,
-) -> Option<PendingNavigate> {
-    match command {
-        Command::Close => *stop = true,
-        Command::Eval {
-            source,
-            wait,
-            reply,
-        } => {
-            match eval(js, marshal, source, wait, rx, stop, allow_navigate, replay).await {
-                // A dropped receiver just means Python stopped caring.
-                Ok(EvalStep::Done(value)) => {
-                    reply.send(Ok(value)).ok();
-                }
-                Ok(EvalStep::Navigate {
-                    url,
-                    host_state_json,
-                    request_json,
-                }) => {
-                    return Some(PendingNavigate {
-                        url,
-                        host_state_json,
-                        request_json,
-                        reply,
-                    });
-                }
-                Err(e) => {
-                    reply.send(Err(e)).ok();
-                }
-            }
-        }
-        Command::RegisterRustFunction {
-            name,
-            callable,
-            reply,
-        } => {
-            let outcome = bind_rust_function(js, marshal, &name, &callable, rx, stop, replay).await;
-            if outcome.is_ok() {
-                replay.rust_functions.push((name, callable));
-            }
-            reply.send(outcome).ok();
-        }
-        Command::InstallFetchBackend { backend, reply } => {
-            install_fetch_backend_into(js, &backend);
-            replay.fetch_backend = Some(backend);
-            reply.send(()).ok();
-        }
-    }
-    None
-}
-
-/// Boots a fresh isolate and drains its event loop to idle before handing it back -- the one
-/// operation shared by initial construction and every navigation alike: a realm isn't actually ready
-/// until its `defer`/`type=module` bootstrap scripts (which run asynchronously) have settled, not
-/// just after `boot_jsruntime`'s own synchronous scripts return.
-#[allow(clippy::too_many_arguments)]
-async fn boot_and_settle(
-    url: &str,
-    resource_mounts_json: &str,
-    host_state_json: Option<&str>,
-    request_json: Option<&str>,
-    is_navigation_boot: bool,
-    rx: &mut mpsc::UnboundedReceiver<Command>,
-    stop: &mut bool,
-    replay: &mut ReplayState,
-) -> (JsRuntime, v8::Global<v8::Value>, Result<(), EvalError>) {
-    let (mut js, marshal) = boot_jsruntime(
-        url,
-        resource_mounts_json,
-        host_state_json,
-        request_json,
-        is_navigation_boot,
-        replay.fetch_backend.clone(),
-    );
-    let outcome = run_event_loop_to_idle(&mut js, &marshal, rx, stop, replay).await;
-    (js, marshal, outcome)
-}
-
-/// Boots a fresh isolate up through `bootstrap.js`, injecting `__BASE_URL__`/
-/// `__RESOURCE_MOUNTS__`/`__HOST_STATE__`/`__NAVIGATION_REQUEST__`/`__NAVIGATION_BOOT__` (the
-/// last true only for the navigation `op_request_navigation` drives) first. `fetch_backend` must
-/// land before `bootstrap.js` runs, not after: a navigation boot's self-fetch calls `fetch()`
-/// the instant its first `await` runs.
-fn boot_jsruntime(
-    url: &str,
-    resource_mounts_json: &str,
-    host_state_json: Option<&str>,
-    request_json: Option<&str>,
-    is_navigation_boot: bool,
-    fetch_backend: Option<Arc<dyn ops::FetchBackend + Send + Sync>>,
-) -> (JsRuntime, v8::Global<v8::Value>) {
-    let mut js = JsRuntime::new(RuntimeOptions {
-        startup_snapshot: Some(crate::snapshot::DEFAULT_SNAPSHOT),
-        extensions: extensions(),
-        ..Default::default()
-    });
-    let marshal = js
-        .execute_script("<marshal>", MARSHAL_JS)
-        .expect("the marshaling helper must compile");
-    let url_json = deno_core::serde_json::to_string(url).expect("URL is always JSON-safe");
-    js.execute_script(
-        "<runtime-config>",
-        format!("globalThis.__BASE_URL__ = {url_json};"),
-    )
-    .expect("failed to install __BASE_URL__");
-    js.execute_script(
-        "<runtime-config>",
-        format!("globalThis.__RESOURCE_MOUNTS__ = {resource_mounts_json};"),
-    )
-    .expect("failed to install __RESOURCE_MOUNTS__");
-    js.execute_script(
-        "<runtime-config>",
-        format!(
-            "globalThis.__HOST_STATE__ = {};",
-            host_state_json.unwrap_or("null")
-        ),
-    )
-    .expect("failed to install __HOST_STATE__");
-    js.execute_script(
-        "<runtime-config>",
-        format!(
-            "globalThis.__NAVIGATION_REQUEST__ = {};",
-            request_json.unwrap_or(r#"{"method":"GET"}"#)
-        ),
-    )
-    .expect("failed to install __NAVIGATION_REQUEST__");
-    js.execute_script(
-        "<runtime-config>",
-        format!("globalThis.__NAVIGATION_BOOT__ = {is_navigation_boot};"),
-    )
-    .expect("failed to install __NAVIGATION_BOOT__");
-    js.op_state()
-        .borrow_mut()
-        .put(ops::RustFunctions::default());
-    if let Some(backend) = &fetch_backend {
-        install_fetch_backend_into(&mut js, backend);
-    }
-    js.execute_script("bootstrap.js", BOOTSTRAP_JS)
-        .unwrap_or_else(|e| panic!("bootstrap.js failed to load: {e}"));
-    (js, marshal)
-}
-
-/// A cloned-out handle to a [`Runtime`]'s command channel, decoupled from the `Runtime` value's
-/// own lifetime. See [`Runtime::handle`].
-#[derive(Clone)]
-pub struct Handle {
-    commands: mpsc::UnboundedSender<Command>,
-}
-
-impl Handle {
-    /// Same contract as [`Runtime::send_eval`].
-    pub fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
-        let (reply, rx) = oneshot::channel();
-        self.commands
-            .send(Command::Eval {
-                source,
-                wait,
-                reply,
-            })
-            .ok();
-        rx
-    }
 }
 
 /// The location every `Runtime` boots at, before anything navigates it. Not `about:blank`:
 /// resource mounts and relative URLs in `Page::load` content resolve against it.
 pub const BLANK_URL: &str = "http://localhost/";
 
-/// A V8 isolate plus the OS thread that exclusively owns it for its whole life.
+const BLANK_HTML: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
+const MINI_JS: &str = include_str!("mini.js");
+const RUST_CALL_PATH: &str = "/__mini_rust/";
+/// A page that never settles fails the eval instead of hanging the test suite.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
+type ViewId = u64;
+
+enum Command {
+    Open {
+        mounts: Vec<(String, PathBuf)>,
+        reply: std::sync::mpsc::Sender<ViewId>,
+    },
+    Eval {
+        view: ViewId,
+        source: String,
+        wait: Wait,
+        reply: oneshot::Sender<EvalOutcome>,
+    },
+    Navigate {
+        view: ViewId,
+        url: String,
+        reply: oneshot::Sender<EvalOutcome>,
+    },
+    InstallFetchBackend {
+        view: ViewId,
+        backend: Backend,
+        reply: oneshot::Sender<()>,
+    },
+    RegisterRustFunction {
+        view: ViewId,
+        name: String,
+        callable: Arc<RustCallable>,
+        reply: oneshot::Sender<EvalOutcome>,
+    },
+    ClearCookies {
+        reply: std::sync::mpsc::Sender<()>,
+    },
+    Close {
+        view: ViewId,
+        reply: std::sync::mpsc::Sender<()>,
+    },
+    Shutdown {
+        reply: std::sync::mpsc::Sender<()>,
+    },
+}
+
+/// The engine thread's command channel, started on first use. The thread lives as long as the
+/// process.
+fn commands() -> &'static mpsc::UnboundedSender<Command> {
+    static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        std::thread::Builder::new()
+            .name("servo".into())
+            .spawn(move || run_engine(rx))
+            .expect("failed to spawn the engine thread");
+        // SAFETY: registers a plain `extern "C"` function with no captured state.
+        unsafe { libc::atexit(shut_down) };
+        tx
+    })
+}
+
+/// Servo's threads must stop before the process tears down the statics they use, or exit
+/// crashes.
+extern "C" fn shut_down() {
+    let (reply, rx) = std::sync::mpsc::channel();
+    send(Command::Shutdown { reply });
+    rx.recv_timeout(Duration::from_secs(5)).ok();
+}
+
+fn send(command: Command) {
+    // Never fails: the engine thread drops its receiver only by panicking.
+    commands().send(command).ok();
+}
+
+/// Woken by Servo, from any thread, when it has work for the embedder.
+#[derive(Clone)]
+struct Waker(Arc<Notify>);
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+    fn wake(&self) {
+        self.0.notify_one();
+    }
+}
+
+struct Engine {
+    servo: Servo,
+    rendering: Rc<dyn RenderingContext>,
+    user_content: Rc<UserContentManager>,
+    views: RefCell<HashMap<ViewId, Rc<View>>>,
+    next_view: Cell<ViewId>,
+}
+
+thread_local! {
+    static ENGINE: RefCell<Option<Rc<Engine>>> = const { RefCell::new(None) };
+}
+
+fn engine() -> Rc<Engine> {
+    ENGINE.with(|cell| {
+        cell.borrow()
+            .clone()
+            .expect("only the engine thread reaches Servo, and only until it shuts down")
+    })
+}
+
+fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
+    let notify = Arc::new(Notify::new());
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build the engine thread's tokio runtime");
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&tokio, async move {
+        ENGINE.with(|cell| *cell.borrow_mut() = Some(build_engine(Waker(notify.clone()))));
+        let engine = engine();
+        let shutdown = loop {
+            engine.servo.spin_event_loop();
+            tokio::select! {
+                command = rx.recv() => match command {
+                    Some(Command::Shutdown { reply }) => break Some(reply),
+                    Some(command) => {
+                        tokio::task::spawn_local(handle(command));
+                    }
+                    None => break None,
+                },
+                () = notify.notified() => {}
+                // Polled evals and settles make progress on their own timers.
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+            tokio::task::yield_now().await;
+        };
+        // Dropping the last `Servo` handle shuts it down, waiting for its threads.
+        engine.views.borrow_mut().clear();
+        drop(engine);
+        ENGINE.with(|cell| cell.borrow_mut().take());
+        if let Some(reply) = shutdown {
+            reply.send(()).ok();
+        }
+    });
+}
+
+fn build_engine(waker: Waker) -> Rc<Engine> {
+    // Servo's TLS stack needs a provider even though every load is intercepted, so the
+    // smallest one does; its lack of post-quantum key exchange never matters here.
+    #[allow(deprecated)]
+    let _ =
+        rustls::crypto::CryptoProvider::install_default(rustls::crypto::ring::default_provider());
+    let rendering: Rc<dyn RenderingContext> = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(1280, 800))
+            .expect("software rendering context"),
+    );
+    rendering
+        .make_current()
+        .expect("make rendering context current");
+    let prefs = servo::Preferences {
+        network_http_proxy_uri: String::new(),
+        network_https_proxy_uri: String::new(),
+        // Off by default in Servo; htmx's `intersect` trigger needs it.
+        dom_intersection_observer_enabled: true,
+        // No test asks for a favicon it did not link, and the extra request pollutes request logs.
+        dom_fallback_favicon_enabled: false,
+        ..Default::default()
+    };
+    let servo = ServoBuilder::default()
+        .preferences(prefs)
+        .event_loop_waker(Box::new(waker))
+        .build();
+    let user_content = Rc::new(UserContentManager::new(&servo));
+    user_content.add_script(Rc::new(UserScript::new(MINI_JS.into(), None)));
+    Rc::new(Engine {
+        servo,
+        rendering,
+        user_content,
+        views: RefCell::default(),
+        next_view: Cell::new(0),
+    })
+}
+
+fn view(id: ViewId) -> Option<Rc<View>> {
+    engine().views.borrow().get(&id).cloned()
+}
+
+fn closed() -> EvalError {
+    EvalError::Other("the runtime is closed".into())
+}
+
+async fn handle(command: Command) {
+    match command {
+        Command::Open { mounts, reply } => {
+            let id = open(mounts).await;
+            reply.send(id).ok();
+        }
+        Command::Eval {
+            view: id,
+            source,
+            wait,
+            reply,
+        } => {
+            let outcome = match view(id) {
+                Some(view) => view.eval(source, wait).await,
+                None => Err(closed()),
+            };
+            reply.send(outcome).ok();
+        }
+        Command::Navigate {
+            view: id,
+            url,
+            reply,
+        } => {
+            let outcome = match view(id) {
+                Some(view) => view.navigate(&url).await,
+                None => Err(closed()),
+            };
+            reply.send(outcome).ok();
+        }
+        Command::InstallFetchBackend {
+            view: id,
+            backend,
+            reply,
+        } => {
+            if let Some(view) = view(id) {
+                *view.delegate.backend.borrow_mut() = Some(backend);
+            }
+            reply.send(()).ok();
+        }
+        Command::RegisterRustFunction {
+            view: id,
+            name,
+            callable,
+            reply,
+        } => {
+            let outcome = match view(id) {
+                Some(view) => {
+                    view.delegate
+                        .rust_functions
+                        .borrow_mut()
+                        .insert(name.clone(), callable);
+                    view.eval(bind_rust_js(&name), Wait::None).await
+                }
+                None => Err(closed()),
+            };
+            reply.send(outcome).ok();
+        }
+        Command::ClearCookies { reply } => {
+            engine().servo.site_data_manager().clear_cookies(None);
+            reply.send(()).ok();
+        }
+        Command::Shutdown { .. } => unreachable!("the engine loop handles Shutdown itself"),
+        Command::Close { view: id, reply } => {
+            // Dropping the last `WebView` handle closes it in Servo.
+            engine().views.borrow_mut().remove(&id);
+            reply.send(()).ok();
+        }
+    }
+}
+
+fn bind_rust_js(name: &str) -> String {
+    format!("__mini.bindRust({})", json(name))
+}
+
+fn json(s: &str) -> String {
+    serde_json::to_string(s).expect("a &str always serializes to JSON")
+}
+
+async fn open(mounts: Vec<(String, PathBuf)>) -> ViewId {
+    let engine = engine();
+    let delegate = Rc::new(Delegate {
+        mounts,
+        backend: RefCell::default(),
+        rust_functions: RefCell::default(),
+        blank: Cell::new(true),
+        loads_completed: Cell::new(0),
+        loads_expected: Cell::new(0),
+        navigation_error: RefCell::default(),
+        next_request: Cell::new(0),
+    });
+    let webview = WebViewBuilder::new(&engine.servo, engine.rendering.clone())
+        .delegate(delegate.clone())
+        .user_content_manager(engine.user_content.clone())
+        .build();
+    let view = Rc::new(View { webview, delegate });
+    let id = engine.next_view.get();
+    engine.next_view.set(id + 1);
+    engine.views.borrow_mut().insert(id, view.clone());
+    // A load issued before the initial about:blank completes is lost.
+    let deadline = Instant::now() + TIMEOUT;
+    while view.webview.load_status() != LoadStatus::Complete && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    view.delegate.expect_load();
+    view.webview
+        .load(Url::parse(BLANK_URL).expect("BLANK_URL parses"));
+    if let Err(e) = view.settle_loads().await {
+        panic!("the blank page did not load: {e:?}");
+    }
+    id
+}
+
+struct View {
+    webview: WebView,
+    delegate: Rc<Delegate>,
+}
+
+/// What `__mini.run`/`__mini.take` answer, as JSON.
+enum Answer {
+    Done(EvalOutcome),
+    Pending(u64),
+    Wait,
+}
+
+impl View {
+    fn loading(&self) -> bool {
+        self.webview.load_status() != LoadStatus::Complete
+            || self.delegate.loads_completed.get() < self.delegate.loads_expected.get()
+    }
+
+    async fn settle_loads(&self) -> Result<(), EvalError> {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.loading() {
+            if Instant::now() > deadline {
+                return Err(EvalError::Other("the page did not finish loading".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
+    }
+
+    /// Runs `script` and answers its completion value. A document a navigation is replacing
+    /// has no script to run in, so that waits for the new one.
+    async fn js(&self, script: &str) -> Result<JSValue, EvalError> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let (tx, rx) = oneshot::channel();
+            self.webview.evaluate_javascript(script, move |result| {
+                tx.send(result).ok();
+            });
+            match rx.await.map_err(|_| closed())? {
+                Ok(value) => return Ok(value),
+                Err(
+                    JavaScriptEvaluationError::WebViewNotReady
+                    | JavaScriptEvaluationError::DocumentNotFound,
+                ) if Instant::now() < deadline => self.settle_loads().await?,
+                Err(e) => return Err(EvalError::Other(format!("evaluation failed: {e:?}"))),
+            }
+        }
+    }
+
+    async fn ask(&self, script: &str) -> Result<Answer, EvalError> {
+        let JSValue::String(text) = self.js(script).await? else {
+            return Err(EvalError::Other(format!("unexpected answer to {script}")));
+        };
+        let answer: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| EvalError::Other(e.to_string()))?;
+        Ok(
+            if let Some(id) = answer.get("pending").and_then(|v| v.as_u64()) {
+                Answer::Pending(id)
+            } else if answer.get("wait").is_some() {
+                Answer::Wait
+            } else if answer.get("gone").is_some() {
+                // The document holding the promise was replaced, and its value with it.
+                Answer::Done(Ok(None))
+            } else if let Some(ok) = answer.get("ok") {
+                Answer::Done(Ok(ok.as_str().map(String::from)))
+            } else if let Some(refusal) = answer.get("refusal") {
+                Answer::Done(Err(EvalError::Other(
+                    refusal.as_str().unwrap_or_default().to_string(),
+                )))
+            } else {
+                let error = &answer["error"];
+                let field = |name: &str| error.get(name).and_then(|v| v.as_str()).map(String::from);
+                Answer::Done(Err(EvalError::Js(Box::new(JsError {
+                    name: field("name"),
+                    message: field("message"),
+                    stack: field("stack"),
+                    exception_message: field("text").unwrap_or_default(),
+                }))))
+            },
+        )
+    }
+
+    async fn eval(&self, source: String, wait: Wait) -> EvalOutcome {
+        let script = format!("__mini.run({}, {})", json(&source), wait != Wait::None);
+        let deadline = Instant::now() + TIMEOUT;
+        let mut answer = self.ask(&script).await?;
+        // shortcut: polls the parked promise every millisecond; a callback from page JS would
+        // answer sooner, if eval latency ever matters.
+        let outcome = loop {
+            let id = match answer {
+                Answer::Done(outcome) => break outcome,
+                Answer::Pending(id) => id,
+                Answer::Wait => unreachable!("only `take` answers Wait"),
+            };
+            loop {
+                if Instant::now() > deadline {
+                    return Err(EvalError::Other("the eval's promise never settled".into()));
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                match self.ask(&format!("__mini.take({id})")).await? {
+                    Answer::Wait => {}
+                    other => {
+                        answer = other;
+                        break;
+                    }
+                }
+            }
+        };
+        if wait == Wait::Settle {
+            self.settle().await?;
+        }
+        outcome
+    }
+
+    /// Waits until every load has completed and the page has no request in flight and no short
+    /// timer pending. The busy check is itself an eval, so it runs after any task the caller's
+    /// action queued; a navigation that task started is already expected by then.
+    async fn settle(&self) -> Result<(), EvalError> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.settle_loads().await?;
+            let busy = self.js("globalThis.__mini ? __mini.busy() : 0").await?;
+            if matches!(busy, JSValue::Number(n) if n == 0.0) && !self.loading() {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(EvalError::Other(
+                    "requests or timers kept the page busy".into(),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn navigate(&self, url: &str) -> EvalOutcome {
+        let base = self.webview.url();
+        let url = match base.as_ref() {
+            Some(base) => base.join(url),
+            None => Url::parse(url),
+        }
+        .map_err(|e| EvalError::Other(format!("invalid URL {url}: {e}")))?;
+        self.settle_loads().await?;
+        self.delegate.navigation_error.take();
+        self.delegate.expect_load();
+        self.webview.load(url);
+        self.settle().await?;
+        match self.delegate.navigation_error.take() {
+            Some(error) => Err(EvalError::Other(error)),
+            None => Ok(None),
+        }
+    }
+}
+
+/// Answers every load of its `WebView` -- the blank boot page, Rust calls, resource mounts and
+/// the fetch backend, in that order -- and counts document loads, which a settle waits on.
+struct Delegate {
+    mounts: Vec<(String, PathBuf)>,
+    backend: RefCell<Option<Backend>>,
+    rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
+    /// Until the boot load is answered.
+    blank: Cell<bool>,
+    loads_completed: Cell<u64>,
+    loads_expected: Cell<u64>,
+    /// Why the last main-frame load failed, for `navigate` to raise.
+    navigation_error: RefCell<Option<String>>,
+    next_request: Cell<u64>,
+}
+
+impl Delegate {
+    fn expect_load(&self) {
+        self.loads_expected.set(self.loads_completed.get() + 1);
+    }
+}
+
+impl WebViewDelegate for Delegate {
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        let request = load.request();
+        let url = request.url.as_url().clone();
+        if self.blank.get() && request.is_for_main_frame && url.as_str() == BLANK_URL {
+            self.blank.set(false);
+            return respond(
+                load,
+                &url,
+                200,
+                &[("content-type", "text/html")],
+                BLANK_HTML.into(),
+            );
+        }
+        if let Some(name) = url.path().strip_prefix(RUST_CALL_PATH) {
+            let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+            let callable = self.rust_functions.borrow().get(name.as_ref()).cloned();
+            let args: Vec<serde_json::Value> = request
+                .body
+                .as_deref()
+                .and_then(|body| serde_json::from_slice(body).ok())
+                .unwrap_or_default();
+            let Some(callable) = callable else {
+                return respond(load, &url, 404, &[], Vec::new());
+            };
+            let result = callable(args).to_string();
+            return respond(
+                load,
+                &url,
+                200,
+                &[("content-type", "application/json")],
+                result.into_bytes(),
+            );
+        }
+        if let Some((status, content_type, body)) = mounted(&self.mounts, &url) {
+            let headers: &[(&str, &str)] = match content_type {
+                Some(content_type) => &[("content-type", content_type)],
+                None => &[],
+            };
+            return respond(load, &url, status, headers, body);
+        }
+        let Some(backend) = self.backend.borrow().clone() else {
+            // Never the live network: a page without a backend reaches mounts only.
+            return self.fail(load, &url, "no fetch backend installed".into());
+        };
+        let id = self.next_request.get();
+        self.next_request.set(id + 1);
+        let id = format!("{}-{id}", webview.id());
+        let request = FetchRequest {
+            id,
+            url: url.to_string(),
+            method: request.method.to_string(),
+            headers: request_headers(&request.headers),
+            body: request.body.clone(),
+        };
+        let delegate = engine()
+            .views
+            .borrow()
+            .values()
+            .find(|v| v.webview == webview)
+            .map(|v| v.delegate.clone());
+        tokio::task::spawn_local(async move {
+            let id = request.id.clone();
+            let outcome = tokio::select! {
+                outcome = backend.fetch(request) => outcome,
+                () = load.cancelled() => {
+                    if let Err(error) = backend.abort(&id) {
+                        eprintln!("[mini] aborting {url}: {error}");
+                    }
+                    return;
+                }
+            };
+            match (outcome, delegate) {
+                (Ok(response), _) => {
+                    let headers: Vec<(&str, &str)> = response
+                        .headers
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    respond(
+                        load,
+                        &url,
+                        response.status,
+                        &headers,
+                        response.body.unwrap_or_default(),
+                    );
+                }
+                (Err(error), Some(delegate)) => delegate.fail(load, &url, error),
+                (Err(_), None) => load.intercept(WebResourceResponse::new(url)).cancel(),
+            }
+        });
+    }
+
+    /// Page-initiated navigations (form submits, `location` changes, link clicks).
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        self.expect_load();
+        request.allow();
+    }
+
+    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        // The initial about:blank completes on its own, racing the boot load it precedes.
+        if status != LoadStatus::Complete || webview.url().is_none_or(|url| url.scheme() == "about")
+        {
+            return;
+        }
+        self.loads_completed.set(self.loads_completed.get() + 1);
+        // A new document starts without the Rust functions the old one had bound.
+        let names: Vec<String> = self.rust_functions.borrow().keys().cloned().collect();
+        if !names.is_empty() {
+            let script = names
+                .iter()
+                .map(|name| bind_rust_js(name))
+                .collect::<Vec<_>>()
+                .join(";");
+            webview.evaluate_javascript(&script, |_| {});
+        }
+    }
+
+    fn show_console_message(
+        &self,
+        _webview: WebView,
+        level: servo::ConsoleLogLevel,
+        message: String,
+    ) {
+        if matches!(
+            level,
+            servo::ConsoleLogLevel::Error | servo::ConsoleLogLevel::Warn
+        ) {
+            eprintln!("[console.{level:?}] {message}");
+        }
+    }
+}
+
+impl Delegate {
+    /// A failed document load commits an error document, so a navigation the page started has
+    /// an outcome to find; a failed subresource is a network error.
+    fn fail(&self, load: WebResourceLoad, url: &Url, error: String) {
+        if !load.request().is_for_main_frame {
+            return load
+                .intercept(WebResourceResponse::new(url.clone()))
+                .cancel();
+        }
+        let html = format!(
+            "<pre data-mini-navigation-error>{}</pre>",
+            error
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        );
+        *self.navigation_error.borrow_mut() = Some(format!("navigation to {url} failed: {error}"));
+        respond(
+            load,
+            url,
+            200,
+            &[("content-type", "text/html")],
+            html.into_bytes(),
+        );
+    }
+}
+
+fn respond(load: WebResourceLoad, url: &Url, status: u16, headers: &[(&str, &str)], body: Vec<u8>) {
+    let mut map = HeaderMap::new();
+    for (k, v) in headers {
+        // An HTTP parser drops the whitespace around a field value; the backend's may not have.
+        let v = v.trim_matches([' ', '\t']);
+        if let (Ok(k), Ok(v)) = (HeaderName::try_from(*k), HeaderValue::try_from(v)) {
+            map.append(k, v);
+        }
+    }
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    let reason = status.canonical_reason().unwrap_or("").as_bytes().to_vec();
+    let mut intercepted = load.intercept(
+        WebResourceResponse::new(url.clone())
+            .headers(map)
+            .status_code(status)
+            .status_message(reason),
+    );
+    intercepted.send_body_data(body);
+    intercepted.finish();
+}
+
+/// Servo's request headers, repeated names joined as one value.
+fn request_headers(headers: &HeaderMap) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for (k, v) in headers {
+        let v = String::from_utf8_lossy(v.as_bytes()).into_owned();
+        map.entry(k.to_string())
+            .and_modify(|existing| {
+                existing.push_str(", ");
+                existing.push_str(&v);
+            })
+            .or_insert(v);
+    }
+    map
+}
+
+/// The file a resource mount serves for `url`: `(status, content type, body)`, or `None` when
+/// no mount covers it. A mount covers whole path segments, and the most specific one wins.
+fn mounted(
+    mounts: &[(String, PathBuf)],
+    url: &Url,
+) -> Option<(u16, Option<&'static str>, Vec<u8>)> {
+    let target = format!("{}{}", url.origin().ascii_serialization(), url.path());
+    let (prefix, dir) = mounts
+        .iter()
+        .filter(|(prefix, _)| {
+            target.starts_with(prefix.as_str())
+                && (prefix.ends_with('/')
+                    || matches!(target.as_bytes().get(prefix.len()), None | Some(b'/')))
+        })
+        .max_by_key(|(prefix, _)| prefix.len())?;
+    let not_found = Some((404, None, Vec::new()));
+    let Ok(rel) = percent_encoding::percent_decode_str(&target[prefix.len()..]).decode_utf8()
+    else {
+        return not_found;
+    };
+    // Decoding can reveal `..` that URL normalization could not see (`%2e%2e%2f`).
+    if rel.split('/').any(|segment| segment == "..") {
+        return not_found;
+    }
+    let path = dir.join(rel.trim_start_matches('/'));
+    match std::fs::read(&path) {
+        Ok(body) => Some((200, Some(content_type_for(&path)), body)),
+        Err(_) => not_found,
+    }
+}
+
+fn content_type_for(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("js" | "mjs") => "text/javascript",
+        Some("css") => "text/css",
+        Some("json") => "application/json",
+        Some("html") => "text/html",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A cheap, clonable handle onto a [`Runtime`]'s page, usable after the `Runtime` itself is
+/// dropped or closed: `browser::Element` keeps one. Its evals then fail instead of panicking.
+#[derive(Clone)]
+pub struct Handle {
+    view: ViewId,
+}
+
+impl Handle {
+    /// Same contract as [`Runtime::send_eval`].
+    pub fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Eval {
+            view: self.view,
+            source,
+            wait,
+            reply,
+        });
+        rx
+    }
+
+    /// Loads `url`, resolved against the current document, and waits for the page to settle.
+    pub fn send_navigate(&self, url: &str) -> oneshot::Receiver<EvalOutcome> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Navigate {
+            view: self.view,
+            url: url.to_string(),
+            reply,
+        });
+        rx
+    }
+}
+
+/// One page: a `WebView` on the engine thread, booted at [`BLANK_URL`].
 pub struct Runtime {
-    commands: mpsc::UnboundedSender<Command>,
-    // Behind a Mutex only so `close()` can take `&self`: pyo3's async methods borrow the
-    // pyclass immutably for the whole future, which rules out a `&mut self` sibling.
-    thread: Mutex<Option<JoinHandle<()>>>,
+    view: ViewId,
+    // Behind a Mutex only so `close()` can take `&self`.
+    open: Mutex<bool>,
 }
 
 impl Runtime {
-    /// Boots a blank realm at [`BLANK_URL`]. `resource_mounts_json` is an already-encoded
-    /// `{url_prefix: directory}` object; `bootstrap.js` reads it once at top level, so it must
-    /// land before that script runs.
+    /// `resource_mounts_json` is an already-encoded `{url_prefix: directory}` object.
     pub fn new(resource_mounts_json: &str) -> Self {
-        init_platform();
-        let (commands, mut rx) = mpsc::unbounded_channel();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let resource_mounts_json = resource_mounts_json.to_string();
-        let thread = std::thread::spawn(move || {
-            let tokio = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("failed to build the isolate thread's tokio runtime");
-            tokio.block_on(async move {
-                let mut stop = false;
-                let mut replay = ReplayState::default();
-                let (mut js, mut marshal, outcome) = boot_and_settle(
-                    BLANK_URL,
-                    &resource_mounts_json,
-                    None,
-                    None,
-                    false,
-                    &mut rx,
-                    &mut stop,
-                    &mut replay,
-                )
-                .await;
-                outcome.unwrap_or_else(|e| panic!("bootstrap.js failed to settle: {e:?}"));
-                ready_tx.send(()).ok();
-
-                while !stop {
-                    let Some(command) = rx.recv().await else {
-                        break;
-                    };
-                    // A JS-triggered navigation (`EvalStep::Navigate`, from `op_request_navigation`)
-                    // is performed here, not inside `handle_command`: `js`/`marshal` are owned by
-                    // this loop, so the old isolate can be dropped -- no longer V8's "current"
-                    // isolate on this thread -- strictly before the new one is constructed.
-                    // Building a second `JsRuntime` while the first is alive aborts the process.
-                    if let Some(PendingNavigate {
-                        url: nav_url,
-                        host_state_json,
-                        request_json,
-                        reply,
-                    }) = handle_command(
-                        &mut js,
-                        &marshal,
-                        command,
-                        &mut rx,
-                        &mut stop,
-                        true,
-                        &mut replay,
-                    )
-                    .await
-                    {
-                        drop(js);
-                        let outcome;
-                        (js, marshal, outcome) = boot_and_settle(
-                            &nav_url,
-                            &resource_mounts_json,
-                            Some(&host_state_json),
-                            Some(&request_json),
-                            true,
-                            &mut rx,
-                            &mut stop,
-                            &mut replay,
-                        )
-                        .await;
-                        if outcome.is_ok() {
-                            replay_into(&mut js, &marshal, &mut rx, &mut stop, &mut replay).await;
-                        }
-                        reply.send(outcome.map(|()| None)).ok();
-                    }
-                }
-                drop(js);
-            });
+        let mounts: HashMap<String, PathBuf> =
+            serde_json::from_str(resource_mounts_json).expect("mounts are a JSON object");
+        let (reply, rx) = std::sync::mpsc::channel();
+        send(Command::Open {
+            mounts: mounts.into_iter().collect(),
+            reply,
         });
-        ready_rx
-            .recv()
-            .expect("isolate thread died while constructing the runtime");
+        let view = rx.recv().expect("the engine thread died opening a page");
         Self {
-            commands,
-            thread: Mutex::new(Some(thread)),
+            view,
+            open: Mutex::new(true),
         }
     }
 
@@ -833,62 +838,58 @@ impl Runtime {
         self.handle().send_eval(source, wait)
     }
 
-    /// A cheap, independently clonable handle onto this `Runtime`'s command channel, usable
-    /// after the `Runtime` itself is dropped or closed: `browser::Element` keeps one of these
-    /// instead of borrowing from the `browser::Page` that produced it, so it outlives that
-    /// `Page`'s Rust-side lifetime (mirroring `__mini.deref`'s own `WeakRef`-based tolerance of
-    /// a since-removed element). Sending once the isolate thread is gone reaches no one; the
-    /// reply channel just closes instead of panicking.
     pub fn handle(&self) -> Handle {
-        Handle {
-            commands: self.commands.clone(),
-        }
+        Handle { view: self.view }
     }
 
-    /// Binds `name` to a Rust closure via `op_call_rust`, queuing the binding on the isolate
-    /// thread and handing back the channel its outcome will arrive on. Remembered on the
-    /// isolate thread's own `ReplayState`, so every later navigation (external or
-    /// in-page-triggered) re-binds it into the fresh realm without the caller doing anything.
+    /// Binds the global `name` to `callable`, in this document and every one that replaces it.
     pub fn send_register_rust_function(
         &self,
         name: String,
         callable: Arc<RustCallable>,
     ) -> oneshot::Receiver<EvalOutcome> {
         let (reply, rx) = oneshot::channel();
-        self.commands
-            .send(Command::RegisterRustFunction {
-                name,
-                callable,
-                reply,
-            })
-            .ok();
+        send(Command::RegisterRustFunction {
+            view: self.view,
+            name,
+            callable,
+            reply,
+        });
         rx
     }
 
-    /// Installs the backend `op_fetch_hop`/`op_fetch_abort` read from `OpState`.
-    /// Safe to call any time before JS first reaches one of those ops -- `bootstrap.js`'s own
-    /// top-level execution never does, only functions it defines for later, so this can run
-    /// after construction rather than needing to land before `bootstrap.js` loads. Remembered on
-    /// the isolate thread's own `ReplayState`, so every later navigation re-installs it
-    /// automatically.
-    pub fn send_install_fetch_backend(
-        &self,
-        backend: Arc<dyn ops::FetchBackend + Send + Sync>,
-    ) -> oneshot::Receiver<()> {
+    /// Sends every later request of this page to `backend`.
+    pub fn send_install_fetch_backend(&self, backend: Backend) -> oneshot::Receiver<()> {
         let (reply, rx) = oneshot::channel();
-        self.commands
-            .send(Command::InstallFetchBackend { backend, reply })
-            .ok();
+        send(Command::InstallFetchBackend {
+            view: self.view,
+            backend,
+            reply,
+        });
         rx
     }
 
-    /// Cannot return before the isolate is gone: the thread join is the happens-before.
+    /// Empties the cookie jar.
+    // shortcut: Servo keeps one jar for every WebView, so this clears the other pages' cookies
+    // too; upgrade when Servo partitions storage per WebView.
+    pub fn clear_cookies(&self) {
+        let (reply, rx) = std::sync::mpsc::channel();
+        send(Command::ClearCookies { reply });
+        rx.recv().ok();
+    }
+
+    /// Cannot return before the page is gone.
     pub fn close(&self) {
-        let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::mem::replace(&mut *open, false) {
             return;
-        };
-        self.commands.send(Command::Close).ok();
-        thread.join().expect("isolate thread panicked");
+        }
+        let (reply, rx) = std::sync::mpsc::channel();
+        send(Command::Close {
+            view: self.view,
+            reply,
+        });
+        rx.recv().ok();
     }
 }
 
@@ -900,7 +901,7 @@ impl Drop for Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::Runtime;
+    use super::{Runtime, Wait};
 
     #[test]
     fn constructs_and_closes_concurrently() {
@@ -919,20 +920,11 @@ mod tests {
             thread.join().unwrap();
         }
     }
-}
 
-#[cfg(test)]
-mod settle_regression {
-    use super::{Runtime, Wait};
-
-    // A cancelled setTimeout's underlying op_sleep promise used to stay refed until its
-    // original delay elapsed (pre_globals.js only dropped the JS callback on clearTimeout(),
-    // never unrefed the op), so a page that cleared a long timer -- e.g. htmx's own 60s
-    // per-request timeout, cleared the instant the response arrives -- would silently pin
-    // every subsequent settled eval's native settle-wait until that timer's original delay ran
-    // out. Regression test for that fix: clearTimeout() must unref immediately.
+    // htmx's own 60s per-request timeout is cleared the instant the response arrives; a
+    // cleared timer must not keep a settle waiting.
     #[test]
-    fn clearing_a_long_timeout_does_not_pin_native_settle_wait() {
+    fn clearing_a_long_timeout_does_not_pin_settle() {
         let rt = Runtime::new("{}");
         rt.send_eval(
             "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
@@ -947,10 +939,7 @@ mod settle_regression {
             .blocking_recv()
             .expect("channel must not drop")
             .expect("settled eval must not error");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "settled eval waited on a cleared timer's original delay instead of returning immediately"
-        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
@@ -967,17 +956,5 @@ mod settle_regression {
             .expect("channel must not drop")
             .expect("eval must not error");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    }
-}
-
-#[cfg(test)]
-mod v8_flags_tests {
-    use super::{DEFAULT_V8_FLAGS, v8_flags};
-
-    #[test]
-    fn env_var_replaces_defaults_and_empty_opts_out() {
-        assert_eq!(v8_flags(None), DEFAULT_V8_FLAGS);
-        assert_eq!(v8_flags(Some(String::new())), "");
-        assert_eq!(v8_flags(Some("--prof".into())), "--prof");
     }
 }

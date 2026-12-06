@@ -1,15 +1,12 @@
 mod common;
 
 use _miniclient::runtime::Runtime;
-use common::EvalExt;
+use common::{EvalExt, load_scripts};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 
 #[test]
 fn response_accepts_the_global_stream() {
-    // undici's body extraction does `body instanceof ReadableStream` against the class the
-    // `stream/web` bundle alias re-exports; a Response built from the global ReadableStream must
-    // round-trip its bytes (guards the shim-identity trap).
     let rt = common::runtime();
     let bytes = rt.eval_promise::<Vec<u8>>(
         r#"
@@ -35,22 +32,12 @@ fn hx_multipart_parses_chunked_straddled_boundaries() {
     // must come through whole and in order.
     let mounts = format!(r#"{{"http://localhost/vendor/": {VENDOR_HTMX_SRC:?}}}"#);
     let rt = Runtime::new(&mounts);
-    // document.write's scripts are parser-inserted, so they fetch automatically and execute in
-    // source order -- htmx.js must run before hx-multipart.js, which calls
-    // htmx.registerExtension(...) at top level and throws if `htmx` isn't defined yet. Both
-    // tags in one document.write call: a second call made while the parser is still paused on
-    // the first script's fetch never resumes it (a jsdom bug, not just an ordering nicety).
-    rt.run_promise(
-        r#"
-        const loaded = new Promise((resolve) => window.addEventListener('load', resolve, { once: true }));
-        document.open();
-        document.write(`
-            <script src="http://localhost/vendor/htmx.js"></script>
-            <script src="http://localhost/vendor/ext/hx-multipart.js"></script>
-        `);
-        document.close();
-        loaded.then(() => true);
-    "#,
+    load_scripts(
+        &rt,
+        &[
+            "http://localhost/vendor/htmx.js",
+            "http://localhost/vendor/ext/hx-multipart.js",
+        ],
     );
     let parts = rt.eval_promise::<Vec<String>>(
         r#"

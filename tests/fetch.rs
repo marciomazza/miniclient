@@ -174,7 +174,7 @@ fn fetch_abort_cancels_an_in_flight_request() {
 }
 
 #[test]
-fn request_reads_jsdom_blob_body_with_its_type() {
+fn request_reads_blob_body_with_its_type() {
     let rt = common::runtime();
     assert_eq!(
         rt.eval_promise::<Value>(
@@ -191,7 +191,7 @@ fn request_reads_jsdom_blob_body_with_its_type() {
 }
 
 #[test]
-fn response_reads_jsdom_blob_and_formdata_bodies() {
+fn response_reads_blob_and_formdata_bodies() {
     let rt = common::runtime();
     assert_eq!(
         rt.eval_promise::<Value>(
