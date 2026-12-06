@@ -78,10 +78,45 @@ servo-strip:
     [ "$(echo "$full" | wc -w)" = 1 ] || { echo "need exactly one SERVO-FULL ancestor of @, got: $full" >&2; exit 1; }
     [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
     old=$(jj log --no-graph -r @ -T commit_id)
+    rev=$(jj file show -r "$full" servo.rev | cut -c1-12)
     touched=$(jj log --no-graph -r "$full+::@" -T 'self.diff("servo/components").files().map(|f| f.path() ++ "\n").join("")' | sort -u | sed '/^$/d')
     keep=$(echo "$touched" | sed '/^$/d; s/.*/file:"&"/' | paste -sd'|')
     jj --ignore-working-copy restore --quiet --from "$full-" --into "$full" "servo/components${keep:+ ~ ($keep)}"
-    jj --ignore-working-copy describe --quiet -r "$full" -m "Import the servo files mini changes, as of $(cut -c1-12 servo.rev)"
+    jj --ignore-working-copy describe --quiet -r "$full" -m "Import the servo files mini changes, as of $rev"
+    jj --ignore-working-copy abandon --quiet "$full & empty()"
     jj --ignore-working-copy restore --quiet --from "$old" --into @ servo/components
     jj --ignore-working-copy describe --quiet -r @ -m "SERVO-FULL restore untracked servo components"
+    jj st
+
+# Untouched files take upstream as is, into the SERVO-FULL commit; touched ones merge in @.
+# Move servo.rev to rev (default: upstream main), merging upstream into the servo files mini changes.
+servo-update rev="main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export GIT_DIR=.servo-git
+    full=$(jj log --no-graph -r '::@- & description(glob:"SERVO-FULL*")' -T 'change_id ++ "\n"')
+    [ "$(echo "$full" | wc -w)" = 1 ] || { echo "need exactly one SERVO-FULL ancestor of @, got: $full" >&2; exit 1; }
+    [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
+    old=$(cat servo.rev)
+    git fetch -q --depth 1 origin "{{rev}}"
+    new=$(git rev-parse FETCH_HEAD)
+    [ "$new" != "$old" ] || { echo "already at $old"; exit 0; }
+    tip=$(jj log --no-graph -r @- -T change_id)
+    # Files already in public history count as touched, or their upgrade would go private.
+    touched=$({ jj file list -r "$full-" servo/components; jj log --no-graph -r "$full+::$tip" -T 'self.diff("servo/components").files().map(|f| f.path() ++ "\n").join("")'; } | sort -u | sed '/^$/d')
+    # jj merges old->new into the tip only if that diff sits on a commit holding the old originals.
+    jj describe --quiet -m "servo originals at ${old:0:12}"
+    git read-tree "$old"
+    git checkout-index -a -f
+    jj new --quiet -m "Upgrade servo to ${new:0:12}"
+    base=$(jj log --no-graph -r @- -T change_id)
+    git read-tree "$new"
+    git checkout-index -a -f
+    git diff --name-only --diff-filter=D "$old" "$new" | (cd servo && xargs -r rm -f --)
+    echo "$new" > servo.rev
+    git update-ref --no-deref HEAD "$new"
+    jj rebase --quiet -r @ -d "$tip"
+    jj abandon --quiet "$base"
+    keep=$(echo "$touched" | sed '/^$/d; s/.*/file:"&"/' | paste -sd'|')
+    jj squash --quiet -u --from @ --into "$full" "servo/components${keep:+ ~ ($keep)}"
     jj st
