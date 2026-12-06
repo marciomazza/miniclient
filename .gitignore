@@ -26,3 +26,12 @@ site
 /dist
 lcov.info
 .backlog
+
+# Servo: flat checkout of servo.rev, git metadata kept outside so jj can track components
+/.servo-git
+/servo/*
+!/servo/rustfmt.toml
+!/servo/components/
+/servo/components/default-resources/
+/servo/components/fonts/
+/servo/components/media/

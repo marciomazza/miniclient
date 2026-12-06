@@ -1,8 +1,7 @@
 # MPL-2.0 components
 
 This package links the following crates, which are licensed under the Mozilla
-Public License 2.0 and are distributed unmodified. Their source is available at the
-addresses below.
+Public License 2.0. Their source is available at the addresses below.
 
 - `app_units` 0.7.8 — <https://crates.io/crates/app_units/0.7.8>, source: https://github.com/servo/app_units
 - `cooked-waker` 5.0.0 — <https://crates.io/crates/cooked-waker/5.0.0>, source: https://github.com/Lucretiel/cooked-waker

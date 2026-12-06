@@ -116,6 +116,8 @@ const NOTICE: &str = concat!(
     "/python/miniclient/MPL_NOTICE.md"
 );
 const MPL_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/licenses/MPL-2.0.txt");
+const SERVO_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/servo/");
+const SERVO_REV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/servo.rev");
 
 /// Lists every registry crate in the lock graph, all features on: a feature-gated crate must
 /// be covered before the feature is switched on.
@@ -136,16 +138,22 @@ fn render() -> Result<String, String> {
     }
     let meta: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let mut rows = vec![];
+    let mut servo_rows = vec![];
     let mut errors = vec![];
     for pkg in meta["packages"].as_array().ok_or("no packages")? {
-        if pkg["source"].is_null() {
-            continue;
-        }
         let (name, version) = (
             pkg["name"].as_str().unwrap(),
             pkg["version"].as_str().unwrap(),
         );
+        let is_servo = pkg["manifest_path"]
+            .as_str()
+            .unwrap()
+            .starts_with(SERVO_DIR);
+        if pkg["source"].is_null() && !is_servo {
+            continue;
+        }
         match classify(name, pkg["license"].as_str()) {
+            Ok(Verdict::Listed) if is_servo => servo_rows.push(format!("- `{name}` {version}")),
             Ok(Verdict::Listed) => rows.push(format!(
                 "- `{name}` {version} — <https://crates.io/crates/{name}/{version}>, source: {}",
                 pkg["repository"].as_str().unwrap_or("not declared")
@@ -158,6 +166,13 @@ fn render() -> Result<String, String> {
         return Err(errors.join("\n"));
     }
     rows.sort();
+    let servo = if servo_rows.is_empty() {
+        String::new()
+    } else {
+        servo_rows.sort();
+        let rev = std::fs::read_to_string(SERVO_REV).map_err(|e| e.to_string())?;
+        servo_section(rev.trim(), env!("CARGO_PKG_VERSION"), &servo_rows)
+    };
     // The repo's whitespace hook trims lines, so the generated file must already be trimmed.
     let text = std::fs::read_to_string(MPL_TEXT).map_err(|e| e.to_string())?;
     let text: String = text
@@ -166,10 +181,22 @@ fn render() -> Result<String, String> {
         .collect();
     Ok(format!(
         "# MPL-2.0 components\n\nThis package links the following crates, which are licensed under the Mozilla\n\
-         Public License 2.0 and are distributed unmodified. Their source is available at the\n\
-         addresses below.\n\n{}\n\n## Mozilla Public License 2.0\n\n```text\n{text}```\n",
+         Public License 2.0. Their source is available at the addresses below.\n\n{}\n\n{servo}\
+         ## Mozilla Public License 2.0\n\n```text\n{text}```\n",
         rows.join("\n")
     ))
+}
+
+/// Servo crates are built from a pinned upstream commit with some files replaced by mini's own,
+/// so the source is both trees: upstream at `rev`, and `servo/components` at the release tag.
+fn servo_section(rev: &str, version: &str, rows: &[String]) -> String {
+    format!(
+        "## Servo\n\nThe crates below come from Servo at <https://github.com/servo/servo/tree/{rev}>,\n\
+         with the files under\n\
+         <https://github.com/marciomazza/miniclient/tree/v{version}/servo/components>\n\
+         replacing the upstream ones.\n\n{}\n\n",
+        rows.join("\n")
+    )
 }
 
 #[test]
@@ -244,5 +271,13 @@ mod classify_tests {
     #[test]
     fn other_mpl_versions_fail() {
         assert!(verdict("MPL-1.1").is_err());
+    }
+
+    #[test]
+    fn servo_section_links_upstream_rev_and_release_files() {
+        let section = servo_section("abc123", "1.2.3", &["- `script` 0.0.1".into()]);
+        assert!(section.contains("https://github.com/servo/servo/tree/abc123"));
+        assert!(section.contains("miniclient/tree/v1.2.3/servo/components"));
+        assert!(section.ends_with("- `script` 0.0.1\n\n"));
     }
 }
