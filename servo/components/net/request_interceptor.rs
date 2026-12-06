@@ -4,9 +4,10 @@
 
 use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
+use ipc_channel::ipc;
 use log::error;
 use net_traits::http_status::HttpStatus;
-use net_traits::request::Request;
+use net_traits::request::{BodyChunkRequest, BodyChunkResponse, Request, RequestBody};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
@@ -38,6 +39,7 @@ impl RequestInterceptor {
             referrer_url: request.referrer.to_url().cloned(),
             is_for_main_frame,
             is_redirect: request.redirect_count > 0,
+            body: request.body.as_mut().and_then(read_body),
         };
 
         self.embedder_proxy
@@ -85,4 +87,36 @@ impl RequestInterceptor {
             }
         }
     }
+}
+
+/// Read the whole request body for the embedder, then re-extract its source so the network
+/// fetch can still send it when the load is not intercepted.
+///
+/// shortcut: blocks the fetch task while script streams the chunks, and skips
+/// `ReadableStream` bodies, which cannot be re-extracted; upgrade if either matters.
+fn read_body(body: &mut RequestBody) -> Option<Vec<u8>> {
+    if body.source_is_null() {
+        return None;
+    }
+    let (chan, port) = ipc::channel().ok()?;
+    let stream = body.clone_stream();
+    {
+        let mut lock = stream.lock();
+        let requester = lock.as_mut()?;
+        requester.send(BodyChunkRequest::Connect(chan)).ok()?;
+        requester.send(BodyChunkRequest::Chunk).ok()?;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match port.recv().ok()? {
+            BodyChunkResponse::Chunk(chunk) => {
+                bytes.extend_from_slice(&chunk);
+                stream.lock().as_mut()?.send(BodyChunkRequest::Chunk).ok()?;
+            },
+            BodyChunkResponse::Done => break,
+            BodyChunkResponse::Error => return None,
+        }
+    }
+    body.extract_source();
+    Some(bytes)
 }
