@@ -17,8 +17,7 @@ a blank runtime booted ahead of time. Not a window itself: it never navigates or
 Has no `close()`: it lives until it is dropped.
 
 **Element**:
-A reference to a single DOM node, usable independently of the `Page` that produced it —
-stays alive and tears down silently even if its `Page` has already closed.
+A reference to a single DOM node of the `Page` that produced it.
 _Avoid_: node, handle (a handle is the internal id an `Element` carries, not the object
 itself).
 
