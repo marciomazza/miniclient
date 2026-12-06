@@ -16,6 +16,7 @@ use net_traits::request::{Destination, RequestId};
 use net_traits::{FetchMetadata, FetchResponseMsg, NetworkError, ResourceFetchTiming};
 use pixels::PixelFormat;
 use servo_base::generic_channel::GenericSharedMemory;
+use servo_config::pref;
 use servo_url::ServoUrl;
 use webrender_api::units::DeviceIntSize;
 
@@ -244,7 +245,7 @@ impl Document {
     /// >    - 2.1. Use response's unsafe response as an icon as if it had been declared using the icon
     /// >      keyword.
     pub(crate) fn maybe_fetch_fallback_favicon(&self) {
-        if !self.window().is_top_level() {
+        if !self.window().is_top_level() || !pref!(dom_fallback_favicon_enabled) {
             return;
         }
         if self.ever_had_favicon_link() {
