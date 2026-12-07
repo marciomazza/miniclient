@@ -746,6 +746,7 @@ fn maybe_stringify_dom_object(cx: &mut JSContext, value: HandleValue) -> Option<
     }
     rooted!(&in(cx) let class_name = unsafe { ToString(cx, value) });
     let Some(class_name) = NonNull::new(class_name.get()) else {
+        unsafe { JS_ClearPendingException(cx) };
         return Some(DOMString::from_static(
             "<error converting DOM object to string>",
         ));
@@ -780,6 +781,8 @@ fn maybe_stringify_dom_object(cx: &mut JSContext, value: HandleValue) -> Option<
         )
     };
     if !stringify_result {
+        // A cyclic object throws; left pending, the exception trips a later assertion.
+        unsafe { JS_ClearPendingException(cx) };
         return Some(DOMString::from_static(
             "<error converting DOM object to string>",
         ));
