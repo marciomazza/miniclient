@@ -2204,6 +2204,35 @@ async fn http_network_fetch(
     // Step 1: Let request be fetchParams’s request.
     let request = &mut fetch_params.request;
 
+    // An embedder may answer in place of the network, so redirects, CORS and cookies still
+    // apply to its response.
+    if !matches!(request.mode, RequestMode::WebSocket { .. }) {
+        let mut intercepted = None;
+        context
+            .request_interceptor
+            .lock()
+            .await
+            .intercept_request(
+                request,
+                &mut intercepted,
+                &fetch_params.timing_info,
+                context.cancellation_listener.clone(),
+            )
+            .await;
+        if let Some(mut response) = intercepted {
+            response.referrer = request.referrer.to_url().cloned();
+            response.referrer_policy = request.referrer_policy;
+            if credentials_flag && !response.is_network_error() {
+                set_cookies_from_headers(
+                    &request.current_url(),
+                    &response.headers,
+                    &context.state.cookie_jar,
+                );
+            }
+            return response;
+        }
+    }
+
     // TODO Step 2. If request’s client is offline, then return a network error.
 
     // TODO Step 3. Let response be null.

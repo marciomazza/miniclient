@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::sync::Arc;
+
 use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use ipc_channel::ipc;
@@ -12,6 +14,7 @@ use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
 use crate::embedder::NetToEmbedderMsg;
+use crate::fetch::methods::CancellationListener;
 
 #[derive(Clone)]
 pub struct RequestInterceptor {
@@ -28,12 +31,13 @@ impl RequestInterceptor {
         request: &mut Request,
         response: &mut Option<Response>,
         timing_info: &ResourceFetchTimingContainer,
+        cancellation_listener: Arc<CancellationListener>,
     ) {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let is_for_main_frame = matches!(request.destination, Destination::Document);
         let web_resource_request = WebResourceRequest {
             method: request.method.clone(),
-            url: request.url(),
+            url: request.current_url(),
             headers: request.headers.clone(),
             destination: request.destination,
             referrer_url: request.referrer.to_url().cloned(),
@@ -51,7 +55,18 @@ impl RequestInterceptor {
 
         // TODO: use done_chan and run in CoreResourceThreadPool.
         let mut accumulated_body = Vec::new();
-        while let Some(message) = receiver.recv().await {
+        // Returning drops the receiver, which tells the embedder the load is no longer wanted.
+        let cancelled = cancellation_listener.cancellation_notified();
+        tokio::pin!(cancelled);
+        loop {
+            let message = tokio::select! {
+                message = receiver.recv() => message,
+                _ = &mut cancelled => {
+                    *response = Some(Response::network_error(NetworkError::LoadCancelled));
+                    break;
+                },
+            };
+            let Some(message) = message else { break };
             match message {
                 WebResourceResponseMsg::Start(webresource_response) => {
                     let timing = timing_info.inner().clone();

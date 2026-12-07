@@ -241,6 +241,8 @@ pub struct WebResourceLoad {
     pub request: WebResourceRequest,
     pub(crate) responder: AutomaticResponder<WebResourceResponseMsg>,
     pub(crate) error_sender: ServoErrorSender,
+    /// Only watched, to learn when Servo stops waiting for a response.
+    closed: TokioSender<WebResourceResponseMsg>,
 }
 
 impl WebResourceLoad {
@@ -251,12 +253,18 @@ impl WebResourceLoad {
     ) -> Self {
         Self {
             request: web_resource_request,
+            closed: response_sender.clone(),
             responder: AutomaticResponder::new_same_process(
                 Box::new(response_sender),
                 WebResourceResponseMsg::DoNotIntercept,
             ),
             error_sender,
         }
+    }
+
+    /// Resolves once Servo no longer wants a response, as when the page aborts its fetch.
+    pub async fn cancelled(&self) {
+        self.closed.closed().await
     }
 
     /// The [`WebResourceRequest`] associated with this [`WebResourceLoad`].
