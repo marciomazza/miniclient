@@ -12,8 +12,8 @@ Install dependencies and vendor htmx:
 
 ```bash
 uv sync
-npm install
-./scripts/setup-vendor-htmx.sh   # clones htmx source into vendor/htmx, required by the tests
+just servo-setup                 # fetches the rest of Servo into servo/, required to build
+./scripts/setup-vendor-htmx.sh   # clones htmx into vendor/htmx and fetches chai, for the tests
 ```
 
 ## Linting
@@ -60,22 +60,6 @@ Tests can run in parallel by adding the `pytest` option `-n auto`.
 
 ### WPT conformance
 
-`just test-wpt` runs 140 web-platform-tests files from `fetch/api` and `cors` inside miniclient
-(about 1.5 minutes) and fails when a subtest that passed in `tests/wpt/expected.json` no longer
-does. After a change that makes more subtests pass, record them with
-`just update-wpt`. The files excluded from `tests/wpt/files.txt` need
-XMLHttpRequest, iframes, workers or HTTP/2, which miniclient does not provide. The tests come from
-`vendor/jsdom/test/web-platform-tests`, so that submodule must be checked out.
-
-`just test-wpt-extended` runs a larger set (`files-extended.txt`: the rest of
-`fetch/api`, `xhr`, form submission, DOM events, timers, `url` and `eventsource`) against
-`expected-extended.json`. A single run takes about 20 minutes, so it is not part of `just test-wpt`.
-
-`just test-wpt-css` runs the CSS files in `files-css.txt` (about 20 seconds) against
-`expected-css.json`: every file jsdom runs from `cssom`, `css-cascade`, `css-conditional`,
-`css-nesting`, `css-variables`, `css-syntax`, `css-values`, `css-animations` and `mediaqueries`, the
-`parsing/` directories of the other CSS modules, and jsdom's `to-upstream/css` tests, served under
-`/to-upstream/`. Left out: files jsdom skips as slow or timing out, `selectors` (selector matching),
-`cssom-view` and `geometry` (layout), and the few files that hang until the per-file timeout. Every
-run names the files that ended with no result (`no result: ...`), since they record no passes just
-like a file that fails everything.
+`just servo-wpt <dirs>` runs Servo's own web-platform-tests in the given directories against
+Servo's expectations. Run it over the directories a Servo patch can affect. It uses the release
+`servoshell` from `./mach build --release` in `servo/`, and does not rebuild it.

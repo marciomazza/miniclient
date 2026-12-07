@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The page engine is now [Servo](https://servo.org), replacing deno_core (V8), jsdom and Stylo.
+  Pages get real layout, and form-associated custom elements work again. Every page now shares one
+  cookie jar.
+
 ### Removed
 
 - `Page.load(html)`. Serve the HTML from the app or the fetch backend and call `goto()`, so the

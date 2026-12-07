@@ -1,6 +1,6 @@
 # mini
 
-A library that drives one simulated browser window per `Page`, running real JS/DOM (jsdom)
+A library that drives one simulated browser window per `Page`, running real JS/DOM (Servo)
 without a real browser, for integration testing. htmx is one workload validated inside that
 environment, not a project dependency.
 

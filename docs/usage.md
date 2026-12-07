@@ -5,7 +5,7 @@ icon: lucide/book-open
 # Usage
 
 The `Page` class simulates a browser page for testing.
-It runs a real V8 engine (via `deno_core`) with jsdom providing the DOM,
+It runs the [Servo](https://servo.org) browser engine in-process,
 and lets you drive it from Python — load pages, query and interact with DOM elements, fill forms,
 click and trigger events.
 If the page includes htmx, it runs normally and htmx requests are awaited automatically.
@@ -32,12 +32,12 @@ page.close()
 - `mounts` — a `dict[str, Path]` mapping a URL prefix to a local directory, so `<script>` tags can
   load local files (e.g. htmx itself or a bundle) without going through an HTTP request.
 - `preboot` — `True` by default. `False` skips the background boot: each page boots its runtime
-  when created, which is slower but holds one isolate less in memory.
+  when created, which is slower but holds one page less in memory.
 
 The `Browser` boots the next page's runtime in the background, so creating a page per test is
-nearly free. Pages are independent (own DOM, cookies, event loop and httpx client). The `Browser`
-needs no closing: drop it when you are done. To add helpers, subclass `Page` and create it the
-same way. With pytest:
+nearly free. Pages are independent (own DOM, event loop and httpx client), except for cookies:
+every page shares one cookie jar. The `Browser` needs no closing: drop it when you are done. To
+add helpers, subclass `Page` and create it the same way. With pytest:
 
 ```python
 @pytest.fixture(scope="session")
