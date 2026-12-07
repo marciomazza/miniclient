@@ -32,7 +32,9 @@ use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::Fo
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRoot_Binding::ShadowRootMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
-use crate::dom::bindings::codegen::UnionTypes::TogglePopoverOptionsOrBoolean;
+use crate::dom::bindings::codegen::UnionTypes::{
+    BooleanOrUnrestrictedDoubleOrString, TogglePopoverOptionsOrBoolean,
+};
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::{Castable, ElementTypeId, HTMLElementTypeId, NodeTypeId};
 use crate::dom::bindings::refcounted::Trusted;
@@ -1217,10 +1219,43 @@ impl HTMLElementMethods<crate::DomTypeHolder> for HTMLElement {
     // https://html.spec.whatwg.org/multipage/#the-dir-attribute
     make_setter!(SetDir, "dir");
 
-    // https://html.spec.whatwg.org/multipage/#dom-hidden
-    make_bool_getter!(Hidden, "hidden");
-    // https://html.spec.whatwg.org/multipage/#dom-hidden
-    make_bool_setter!(SetHidden, "hidden");
+    /// <https://html.spec.whatwg.org/multipage/#dom-hidden>
+    fn GetHidden(&self) -> Option<BooleanOrUnrestrictedDoubleOrString> {
+        let element = self.upcast::<Element>();
+        if !element.has_attribute(&local_name!("hidden")) {
+            return Some(BooleanOrUnrestrictedDoubleOrString::Boolean(false));
+        }
+        let value = element.get_string_attribute(&local_name!("hidden"));
+        if value.str().eq_ignore_ascii_case("until-found") {
+            return Some(BooleanOrUnrestrictedDoubleOrString::String(
+                DOMString::from_static("until-found"),
+            ));
+        }
+        Some(BooleanOrUnrestrictedDoubleOrString::Boolean(true))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-hidden>
+    fn SetHidden(&self, cx: &mut JSContext, value: Option<BooleanOrUnrestrictedDoubleOrString>) {
+        let element = self.upcast::<Element>();
+        let name = local_name!("hidden");
+        let falsy = match &value {
+            None => true,
+            Some(BooleanOrUnrestrictedDoubleOrString::Boolean(b)) => !b,
+            Some(BooleanOrUnrestrictedDoubleOrString::UnrestrictedDouble(n)) => {
+                *n == 0.0 || n.is_nan()
+            },
+            Some(BooleanOrUnrestrictedDoubleOrString::String(s)) => s.is_empty(),
+        };
+        match value {
+            Some(BooleanOrUnrestrictedDoubleOrString::String(s))
+                if s.str().eq_ignore_ascii_case("until-found") =>
+            {
+                element.set_string_attribute(cx, &name, DOMString::from_static("until-found"))
+            },
+            _ if falsy => element.set_bool_attribute(cx, &name, false),
+            _ => element.set_string_attribute(cx, &name, DOMString::new()),
+        }
+    }
 
     // https://html.spec.whatwg.org/multipage/#the-inert-attribute
     make_bool_getter!(Inert, "inert");
@@ -1961,6 +1996,12 @@ fn append_text_node_to_fragment(
 }
 
 impl HTMLElement {
+    /// Whether the `hidden` attribute is present, in either of its hidden states.
+    pub(crate) fn has_hidden_attribute(&self) -> bool {
+        self.upcast::<Element>()
+            .has_attribute(&local_name!("hidden"))
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#category-label>
     pub(crate) fn is_labelable_element(&self) -> bool {
         match self.upcast::<Node>().type_id() {

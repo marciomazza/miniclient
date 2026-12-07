@@ -2718,7 +2718,7 @@ impl DocumentEventHandler {
         for node in node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes) {
             if node
                 .downcast::<HTMLElement>()
-                .is_some_and(|html_element| html_element.Hidden())
+                .is_some_and(|html_element| html_element.has_hidden_attribute())
             {
                 return false;
             }
