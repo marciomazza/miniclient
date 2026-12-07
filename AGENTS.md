@@ -43,14 +43,19 @@ environment.
 ## Design principle: mini is a shared test dependency
 
 mini is a library other projects' test suites run against — htmx's vendored suite is one
-consumer, not the spec. A polyfill gap here silently changes behavior for every downstream
+consumer, not the spec. An engine gap here silently changes behavior for every downstream
 app too. Prefer spec-correct behavior over the minimum needed to turn mini's own suite green.
 
 ## Runtime stack
 
-- A JavaScript runtime provide by deno_core. It is NOT Node.js and NOT QuickJS.
-- **jsdom** runs INSIDE that runtime, loaded with custom module polyfills for Node modules (`node:buffer`, `node:stream`, `node:crypto`, etc.).
-- **htmx** runs inside the same context, initialized after jsdom's `Window` is set up. It uses the polyfilled `fetch` and timers. `fetch` is done via `httpx`
+- **Servo** is the browser engine: DOM, style, layout and JS (SpiderMonkey).
+  `servo/` is a flat checkout of `servo.rev` carrying mini's patches (`just servo-setup`,
+  `servo-update`, `servo-wpt`). One process-wide Servo runs on a thread of its own, and each
+  `Runtime` in `src/runtime.rs` is one `WebView`.
+- `src/mini.js` is injected into every page as a user script, with the helpers the evals use.
+- **htmx** runs in the page like any other script. Every request the page makes reaches the
+  fetch backend at Servo's network layer, so Servo still applies redirects, CORS, cookies and
+  Referer. The Python fetch backend is `httpx`.
 - The Python `Page` class in `python/miniclient/browser.py` wraps a `Page` pyo3 class (imported there as `RuntimePage` to avoid colliding with the facade's own name) — one window/document/frame, no tabs, mirroring what Playwright's own `Browser.newPage()` returns.
 
 More details about htmx:
@@ -58,9 +63,12 @@ More details about htmx:
 
 ## DOM interaction
 
-All DOM interaction (click, submit, dispatchEvent, query selectors, etc.) is done by evaluating JavaScript inside the runtime via `runtime.eval()` / `runtime.eval_async()`. There is no direct Python API to jsdom or htmx objects — they live inside the V8 isolate.
+All DOM interaction (click, submit, dispatchEvent, query selectors, etc.) is done by evaluating
+JavaScript inside the runtime via `runtime.eval()` / `runtime.eval_async()`. There is no direct
+Python API to DOM or htmx objects — they live inside the page's JS realm.
 
-When adding DOM interaction methods, implement them in Python using `runtime.eval()` / `runtime.eval_async()` to execute JS against the jsdom `document` already initialized in `bootstrap.js`.
+When adding DOM interaction methods, implement them in Python using `runtime.eval()` /
+`runtime.eval_async()` to execute JS against the page's `document`.
 
 For naming and quoting conventions in these JS eval strings, see
 [docs/coding-standards.md](docs/coding-standards.md).
@@ -70,8 +78,7 @@ For naming and quoting conventions in these JS eval strings, see
 See [docs/release.md](docs/release.md) — read it before building, bumping the version,
 tagging, or releasing.
 
-- The wheel ships only vendored licences, not vendored source. This is fine because every
-  vendored dep is permissive (MIT/BSD/ISC/Apache) and the source is already inlined in the
-  bundle and snapshot. When adding a new vendored dep, confirm its licence is MIT/BSD/ISC/
-  Apache before treating it the same way — a copyleft licence (GPL/LGPL/EPL) would require
-  shipping the source.
+- The wheel ships no vendored source. Servo and the other MPL-2.0 crates it links are listed,
+  with where to get their source, in `python/miniclient/MPL_NOTICE.md` (`just notice`). When
+  adding a vendored dep, confirm its licence is MIT/BSD/ISC/Apache — a copyleft licence
+  (GPL/LGPL/EPL) would require shipping the source.

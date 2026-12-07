@@ -6,7 +6,8 @@ icon: lucide/zap
 
 A minimal **python http client that runs real JS/DOM**, without a browser.<br>
 Meant to be used as a lightweight test client to simulate browser interactions.<br>
-Embeds a V8 Runtime, DOM, and is designed to run [htmx](https://htmx.org) especially well.
+Embeds the [Servo](https://servo.org) browser engine, and is designed to run
+[htmx](https://htmx.org) especially well.
 
 _This project is under active development.
 The API is experimental and might change.
@@ -16,13 +17,14 @@ We've got a lot of tests but things might break._
 
 - **[httpx2](https://httpx2.pydantic.dev/)** for a fully featured HTTP client, with special support
   for testing WSGI/ASGI apps (Django, Flask, FastAPI).
-- **[V8](https://v8.dev/)** via **[deno_core](https://github.com/denoland/deno)** for the JavaScript runtime. No Node.js. No browser.
-- **[jsdom](https://github.com/jsdom/jsdom)** for a full DOM implementation in pure JavaScript.
+- **[Servo](https://servo.org)**, embedded in-process, for the DOM, CSS, layout and JavaScript.
+  No Node.js. No browser process.
 
 ## htmx
 
 - **[htmx](https://htmx.org)** integration is thoroughly tested.
-  The complete htmx test suite passes, including extensions, and most of the design was done to support it.
+  htmx's own test suite runs inside it, including extensions, and most of the design was done to
+  support it.
 
   _We currently support only htmx version 4_
 

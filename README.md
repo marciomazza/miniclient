@@ -9,7 +9,8 @@
 
 A minimal python http client that runs JavaScript, without a browser.
 Meant to be used as a lightweight test client to simulate browser interactions.
-Embeds a V8 Runtime, DOM, and is designed to run [htmx](https://htmx.org) especially well.
+Embeds the [Servo](https://servo.org) browser engine, and is designed to run
+[htmx](https://htmx.org) especially well.
 
 ## Install
 
