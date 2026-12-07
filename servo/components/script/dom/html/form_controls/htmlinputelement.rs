@@ -2021,12 +2021,9 @@ impl HTMLInputElement {
             // Step 5.7: Otherwise, if the field element is an input element whose type attribute is in the Checkbox state or the Radio Button state:
             InputType::Checkbox(_) | InputType::Radio(_) => {
                 // Step 5.7.1: If the field element has a value attribute specified, then let value be the value of that attribute; otherwise, let value be the string "on".
-                let field_value = self.Value();
-                let value = if field_value.is_empty() {
-                    DOMString::from_static("on")
-                } else {
-                    field_value
-                };
+                // Value() already falls back to "on" when the attribute is absent; an empty
+                // attribute must stay empty.
+                let value = self.Value();
                 // Step 5.7.2: Create an entry with name and value, and append it to entry list.
                 vec![FormDatum {
                     ty,

@@ -93,12 +93,8 @@ impl RadioNodeListMethods<crate::DomTypeHolder> for RadioNodeList {
                 node.downcast::<HTMLInputElement>().and_then(|input| {
                     if matches!(*input.input_type(), InputType::Radio(_)) && input.Checked() {
                         // Step 3-4
-                        let value = input.Value();
-                        Some(if value.is_empty() {
-                            DOMString::from_static("on")
-                        } else {
-                            value
-                        })
+                        // Value() already falls back to "on" when the attribute is absent.
+                        Some(input.Value())
                     } else {
                         None
                     }
