@@ -228,6 +228,8 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         dom_intersection_observer_enabled: true,
         // Off by default in Servo; htmx injects its indicator CSS through it.
         dom_adoptedstylesheet_enabled: true,
+        // Every engine ships `:has()`; Servo's Stylo still gates it behind a pref.
+        layout_css_has_selector_enabled: true,
         // No test asks for a favicon it did not link, and the extra request pollutes request logs.
         dom_fallback_favicon_enabled: false,
         ..Default::default()
