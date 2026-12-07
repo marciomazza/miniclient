@@ -10,7 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The page engine is now [Servo](https://servo.org), replacing deno_core (V8), jsdom and Stylo.
   Pages get real layout, and form-associated custom elements work again. Every page now shares one
-  cookie jar.
+  cookie jar and `localStorage`, and a new `Page` empties both, for the pages still open too: run
+  one test at a time per process.
 
 ### Removed
 

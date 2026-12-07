@@ -56,5 +56,6 @@ build, runs as is.
 
 **Servo's gaps are mini's gaps.** Some web features are missing or disabled in Servo.
 
-**One Servo per process.** Every `Page` is a `WebView` of the same Servo, so pages share one cookie
-jar.
+**One Servo per process, so tests run sequentially.** Every `Page` is a `WebView` of the same Servo,
+so pages share its cookie jar and `localStorage`. A new `Page` empties both, for every page still
+open too. Run one test at a time per process; to run tests in parallel, use separate processes.
