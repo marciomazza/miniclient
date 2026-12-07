@@ -226,6 +226,8 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         network_https_proxy_uri: String::new(),
         // Off by default in Servo; htmx's `intersect` trigger needs it.
         dom_intersection_observer_enabled: true,
+        // Off by default in Servo; htmx injects its indicator CSS through it.
+        dom_adoptedstylesheet_enabled: true,
         // No test asks for a favicon it did not link, and the extra request pollutes request logs.
         dom_fallback_favicon_enabled: false,
         ..Default::default()
