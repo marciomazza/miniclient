@@ -12,8 +12,7 @@ const HTMX_TEST_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/t
 const SKIP_FILES: &[&str] = &["package.js"];
 
 /// (file stem, suite, test name) exempted from `runner.js`'s timer scaling -- real
-/// elapsed-time assertions or a guard racing unscaled async work. Ported from
-/// `test_htmx.py`'s `_UNSCALED_TESTS`.
+/// elapsed-time assertions or a guard racing unscaled async work.
 const UNSCALED_TESTS: &[(&str, &str, &str)] = &[
     (
         "timeout",
@@ -69,7 +68,7 @@ const TIMER_SLACK_TESTS: &[(&str, &str, &str)] = &[
 
 /// (file stem, suite, test name) rewritten to `it.skip(...)` before the file runs -- not just
 /// filtered from results, since some failures are fatal to the whole `eval_promise` call and
-/// never produce a result to filter. Ported from `test_htmx.py`'s `_SKIP_TESTS`.
+/// never produce a result to filter.
 const SKIP_TESTS: &[(&str, &str, &str)] = &[
     // Its mock socket opens after 10 ms, which htmx processing alone can outlast on a CI runner.
     (

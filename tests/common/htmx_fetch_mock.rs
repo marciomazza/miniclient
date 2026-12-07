@@ -81,10 +81,9 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct HtmxFetchMock(Arc<Inner>);
 
-/// Ported from `HttpxFetchMock._url_matches`: a pattern like `/^$/` is meant to match the bare
-/// base URL and `/\/test$/` both the full URL and the path, so a miss against the full URL is
-/// retried against the URL with its `scheme://host` prefix stripped (and again with any leading
-/// `/` trimmed).
+/// A pattern like `/^$/` is meant to match the bare base URL and `/\/test$/` both the full URL
+/// and the path, so a miss against the full URL is retried with its `scheme://host` prefix
+/// stripped (and again with any leading `/` trimmed).
 fn url_matches(pattern: &Regex, url: &str) -> bool {
     if pattern.is_match(url) {
         return true;
