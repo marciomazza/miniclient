@@ -36,6 +36,28 @@ async fn document_cookie_reaches_request_cookie_header() {
     assert!(cookie_header.contains("sessionid=abc123"));
 }
 
+/// Like a new browser context, a new page sees nothing an earlier page stored.
+#[tokio::test]
+async fn a_new_page_starts_without_cookies_or_web_storage() {
+    let browser = Browser::new("{}", false);
+    let first = browser.new_page();
+    common::arun_async(
+        &first.runtime(),
+        "document.cookie = 'sid=abc'; localStorage.setItem('k', 'v'); \
+         sessionStorage.setItem('k', 'v')",
+    )
+    .await;
+    drop(first);
+
+    let second = browser.new_page();
+    let left: (String, Option<String>, Option<String>) = aeval_async(
+        &second.runtime(),
+        "[document.cookie, localStorage.getItem('k'), sessionStorage.getItem('k')]",
+    )
+    .await;
+    assert_eq!(left, (String::new(), None, None));
+}
+
 /// A `Set-Cookie` response header reaches `document.cookie` -- except an `HttpOnly` one, which
 /// must still land in the jar (and so still reach the next request) but stay hidden from
 /// script.

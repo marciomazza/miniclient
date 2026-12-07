@@ -181,11 +181,11 @@ impl Browser {
         })
     }
 
-    /// Blocks until the runtime is booted. A new page starts with no cookies, like a new
-    /// browser context.
+    /// Blocks until the runtime is booted. A new page starts with no cookies or storage, like a
+    /// new browser context.
     pub fn new_page(self: &Arc<Self>) -> Page {
         let runtime = self.take();
-        runtime.clear_cookies();
+        runtime.clear_site_data();
         Page {
             runtime: Arc::new(runtime),
         }

@@ -13,8 +13,9 @@ use dpi::PhysicalSize;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use servo::{
     EventLoopWaker, JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest,
-    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, UserContentManager,
-    UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
+    RenderingContext, Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType,
+    UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use url::Url;
@@ -98,7 +99,7 @@ enum Command {
         callable: Arc<RustCallable>,
         reply: oneshot::Sender<EvalOutcome>,
     },
-    ClearCookies {
+    ClearSiteData {
         reply: std::sync::mpsc::Sender<()>,
     },
     Close {
@@ -314,8 +315,17 @@ async fn handle(command: Command) {
             };
             reply.send(outcome).ok();
         }
-        Command::ClearCookies { reply } => {
-            engine().servo.site_data_manager().clear_cookies(None);
+        Command::ClearSiteData { reply } => {
+            let engine = engine();
+            let manager = engine.servo.site_data_manager();
+            manager.clear_cookies(None);
+            let sites: Vec<String> = manager
+                .site_data(StorageType::Local)
+                .iter()
+                .map(SiteData::name)
+                .collect();
+            let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
+            manager.clear_site_data(&sites, StorageType::Local);
             reply.send(()).ok();
         }
         Command::Shutdown { .. } => unreachable!("the engine loop handles Shutdown itself"),
@@ -873,12 +883,12 @@ impl Runtime {
         rx
     }
 
-    /// Empties the cookie jar.
-    // shortcut: Servo keeps one jar for every WebView, so this clears the other pages' cookies
-    // too; upgrade when Servo partitions storage per WebView.
-    pub fn clear_cookies(&self) {
+    /// Empties the cookie jar and `localStorage`; `sessionStorage` already belongs to the WebView.
+    // shortcut: Servo keeps this storage for every WebView, so this clears the other pages' too;
+    // upgrade when Servo partitions storage per WebView.
+    pub fn clear_site_data(&self) {
         let (reply, rx) = std::sync::mpsc::channel();
-        send(Command::ClearCookies { reply });
+        send(Command::ClearSiteData { reply });
         rx.recv().ok();
     }
 
