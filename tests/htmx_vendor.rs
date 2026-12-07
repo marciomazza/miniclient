@@ -71,51 +71,6 @@ const TIMER_SLACK_TESTS: &[(&str, &str, &str)] = &[
 /// filtered from results, since some failures are fatal to the whole `eval_promise` call and
 /// never produce a result to filter. Ported from `test_htmx.py`'s `_SKIP_TESTS`.
 const SKIP_TESTS: &[(&str, &str, &str)] = &[
-    // jsdom has no ElementInternals.setFormValue(): https://github.com/jsdom/jsdom/issues/3831
-    (
-        "__collectFormData",
-        "__collectFormData unit tests",
-        "collects form-associated custom element value",
-    ),
-    (
-        "__collectFormData",
-        "__collectFormData unit tests",
-        "collects both regular and custom element values",
-    ),
-    (
-        "__collectFormData",
-        "__collectFormData unit tests",
-        "collects custom element with form attribute outside form",
-    ),
-    (
-        "__collectFormData",
-        "__collectFormData unit tests",
-        "collects multiple custom elements with same name",
-    ),
-    (
-        "hx-swap",
-        "hx-swap modifiers",
-        "swap with scroll:bottom modifier scrolls to bottom",
-    ),
-    // jsdom has no layout, so window.scrollTo() never moves scrollY off 0.
-    (
-        "hx-swap",
-        "hx-swap modifiers",
-        "showTarget:window shows the bottom of the window",
-    ),
-    (
-        "hx-swap",
-        "hx-swap modifiers",
-        "showTarget:document shows the bottom of the window",
-    ),
-    // FIXME: restore once mini implements the Navigation API. Without it htmx falls back to
-    // popstate, whose restore reads history.state only after the next test's swap stamped it,
-    // so this test's fragment redirect issues a stray history restore that breaks later tests.
-    (
-        "hx-multipart",
-        "hx-multipart extension",
-        "skips a part swap for HX-Redirect",
-    ),
     // Its mock socket opens after 10 ms, which htmx processing alone can outlast on a CI runner.
     (
         "hx-ws",
