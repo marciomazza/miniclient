@@ -54,8 +54,7 @@ suite would think to check.
 _package.json_ lookup. A [Vite](https://vite.dev/) production bundle, or any browser-targeted
 build, runs as is.
 
-**Servo's gaps are mini's gaps.** Some web features are missing or disabled in Servo, among them
-`document.adoptedStyleSheets`, the `:has()` selector and `hidden="until-found"`.
+**Servo's gaps are mini's gaps.** Some web features are missing or disabled in Servo.
 
 **One Servo per process.** Every `Page` is a `WebView` of the same Servo, so pages share one cookie
 jar.
