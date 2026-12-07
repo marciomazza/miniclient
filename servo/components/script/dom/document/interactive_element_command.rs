@@ -162,7 +162,7 @@ impl InteractiveElementCommand {
             InteractiveElementCommand::Option(option_element) => option_element.upcast(),
             InteractiveElementCommand::HTMLElement(html_element) => html_element,
         };
-        html_element.Hidden()
+        html_element.has_hidden_attribute()
     }
 
     pub(crate) fn perform_action(&self, cx: &mut JSContext) {
