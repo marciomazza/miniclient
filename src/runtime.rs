@@ -559,13 +559,7 @@ impl WebViewDelegate for Delegate {
         let url = request.url.as_url().clone();
         if self.boot_load_pending.get() && request.is_for_main_frame && url.as_str() == BLANK_URL {
             self.boot_load_pending.set(false);
-            return respond(
-                load,
-                &url,
-                200,
-                &[("content-type", "text/html")],
-                BLANK_HTML.into(),
-            );
+            return respond(load, &url, Reply::ok("text/html", BLANK_HTML));
         }
         if let Some(name) = url.path().strip_prefix(RUST_CALL_PATH) {
             let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
@@ -576,23 +570,13 @@ impl WebViewDelegate for Delegate {
                 .and_then(|body| serde_json::from_slice(body).ok())
                 .unwrap_or_default();
             let Some(callable) = callable else {
-                return respond(load, &url, 404, &[], Vec::new());
+                return respond(load, &url, Reply::status(404));
             };
             let result = callable(args).to_string();
-            return respond(
-                load,
-                &url,
-                200,
-                &[("content-type", "application/json")],
-                result.into_bytes(),
-            );
+            return respond(load, &url, Reply::ok("application/json", result));
         }
-        if let Some((status, content_type, body)) = mounted(&self.mounts, &url) {
-            let headers: &[(&str, &str)] = match content_type {
-                Some(content_type) => &[("content-type", content_type)],
-                None => &[],
-            };
-            return respond(load, &url, status, headers, body);
+        if let Some(reply) = mounted(&self.mounts, &url) {
+            return respond(load, &url, reply);
         }
         let Some(backend) = self.backend.borrow().clone() else {
             // Never the live network: a page without a backend reaches mounts only.
@@ -622,18 +606,16 @@ impl WebViewDelegate for Delegate {
             };
             match (outcome, delegate.upgrade()) {
                 (Ok(response), _) => {
-                    let headers: Vec<(&str, &str)> = response
-                        .headers
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect();
-                    respond(
-                        load,
-                        &url,
-                        response.status,
-                        &headers,
-                        response.body.unwrap_or_default(),
-                    );
+                    let reply = Reply {
+                        status: response.status,
+                        headers: response
+                            .headers
+                            .iter()
+                            .map(|(k, v)| (k.as_str(), v.as_str()))
+                            .collect(),
+                        body: response.body.unwrap_or_default(),
+                    };
+                    respond(load, &url, reply);
                 }
                 (Err(error), Some(delegate)) => delegate.fail(load, &url, error),
                 (Err(_), None) => load.intercept(WebResourceResponse::new(url)).cancel(),
@@ -698,22 +680,49 @@ impl Delegate {
                 .replace('>', "&gt;")
         );
         *self.navigation_error.borrow_mut() = Some(format!("navigation to {url} failed: {error}"));
-        respond(
-            load,
-            url,
-            200,
-            &[("content-type", "text/html")],
-            html.into_bytes(),
-        );
+        respond(load, url, Reply::ok("text/html", html));
     }
 }
 
-fn respond(load: WebResourceLoad, url: &Url, status: u16, headers: &[(&str, &str)], body: Vec<u8>) {
+/// What a load is answered with.
+struct Reply<'a> {
+    status: u16,
+    headers: Vec<(&'a str, &'a str)>,
+    body: Vec<u8>,
+}
+
+impl Reply<'static> {
+    fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
+        Reply {
+            status: 200,
+            headers: vec![("content-type", content_type)],
+            body: body.into(),
+        }
+    }
+
+    fn status(status: u16) -> Self {
+        Reply {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+}
+
+fn respond(
+    load: WebResourceLoad,
+    url: &Url,
+    Reply {
+        status,
+        headers,
+        body,
+    }: Reply,
+) {
     let mut map = HeaderMap::new();
     for (k, v) in headers {
         // An HTTP parser drops the whitespace around a field value; the backend's may not have.
         let v = v.trim_matches([' ', '\t']);
-        if let (Ok(k), Ok(v)) = (HeaderName::try_from(*k), HeaderValue::try_from(v)) {
+        if let (Ok(k), Ok(v)) = (HeaderName::try_from(k), HeaderValue::try_from(v)) {
             map.append(k, v);
         }
     }
@@ -744,12 +753,8 @@ fn request_headers(headers: &HeaderMap) -> HashMap<String, String> {
     map
 }
 
-/// The file a resource mount serves for `url`: `(status, content type, body)`, or `None` when
-/// no mount covers it. A mount covers whole path segments, and the most specific one wins.
-fn mounted(
-    mounts: &[(String, PathBuf)],
-    url: &Url,
-) -> Option<(u16, Option<&'static str>, Vec<u8>)> {
+/// The file a resource mount serves for `url`, or `None` when no mount covers it. A mount covers whole path segments, and the most specific one wins.
+fn mounted(mounts: &[(String, PathBuf)], url: &Url) -> Option<Reply<'static>> {
     let target = format!("{}{}", url.origin().ascii_serialization(), url.path());
     let (prefix, dir) = mounts
         .iter()
@@ -759,19 +764,19 @@ fn mounted(
                     || matches!(target.as_bytes().get(prefix.len()), None | Some(b'/')))
         })
         .max_by_key(|(prefix, _)| prefix.len())?;
-    let not_found = Some((404, None, Vec::new()));
+    let not_found = || Some(Reply::status(404));
     let Ok(rel) = percent_encoding::percent_decode_str(&target[prefix.len()..]).decode_utf8()
     else {
-        return not_found;
+        return not_found();
     };
     // Decoding can reveal `..` that URL normalization could not see (`%2e%2e%2f`).
     if rel.split('/').any(|segment| segment == "..") {
-        return not_found;
+        return not_found();
     }
     let path = dir.join(rel.trim_start_matches('/'));
     match std::fs::read(&path) {
-        Ok(body) => Some((200, Some(content_type_for(&path)), body)),
-        Err(_) => not_found,
+        Ok(body) => Some(Reply::ok(content_type_for(&path), body)),
+        Err(_) => not_found(),
     }
 }
 
