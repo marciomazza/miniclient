@@ -23,6 +23,7 @@ site
 /dist
 lcov.info
 .backlog
+.teach
 
 # Servo: flat checkout of servo.rev, git metadata kept outside so jj can track components
 /.servo-git
