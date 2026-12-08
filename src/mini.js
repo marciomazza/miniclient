@@ -131,7 +131,9 @@
         try {
             return { ok: marshal(value) };
         } catch (error) {
-            return error instanceof Refusal ? { refusal: error.message } : { error: describe(error) };
+            return error instanceof Refusal
+                ? { refusal: error.message }
+                : { error: describe(error) };
         }
     };
 
@@ -190,8 +192,8 @@
             take,
             bindRust,
             busy: () => timers.size + requests,
-            async awaitSettle(handle, doAction) {
-                await doAction(element(handle));
+            async withElement(handle, action) {
+                await action(element(handle));
             },
             submit(handle) {
                 const el = element(handle);

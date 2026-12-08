@@ -362,7 +362,7 @@ async fn open(mounts: Vec<(String, PathBuf)>) -> ViewId {
         mounts,
         backend: RefCell::default(),
         rust_functions: RefCell::default(),
-        blank: Cell::new(true),
+        boot_load_pending: Cell::new(true),
         loads_completed: Cell::new(0),
         loads_expected: Cell::new(0),
         navigation_error: RefCell::default(),
@@ -417,7 +417,7 @@ impl View {
 
     /// Runs `script` and answers its completion value. A document a navigation is replacing
     /// has no script to run in, so that waits for the new one.
-    async fn js(&self, script: &str) -> Result<JSValue, EvalError> {
+    async fn evaluate(&self, script: &str) -> Result<JSValue, EvalError> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let (tx, rx) = oneshot::channel();
@@ -435,8 +435,9 @@ impl View {
         }
     }
 
-    async fn ask(&self, script: &str) -> Result<Answer, EvalError> {
-        let JSValue::String(text) = self.js(script).await? else {
+    /// Runs a `__mini.run`/`__mini.take` call and reads the [`Answer`] it returns.
+    async fn evaluate_answer(&self, script: &str) -> Result<Answer, EvalError> {
+        let JSValue::String(text) = self.evaluate(script).await? else {
             return Err(EvalError::Other(format!("unexpected answer to {script}")));
         };
         let answer: serde_json::Value =
@@ -474,11 +475,11 @@ impl View {
         // shortcut: polls the parked promise every millisecond; a callback from page JS would
         // answer sooner, if eval latency ever matters.
         let outcome = poll_until("the eval's promise never settled", async || {
-            let ask = match pending {
+            let call = match pending {
                 None => script.clone(),
                 Some(id) => format!("__mini.take({id})"),
             };
-            Ok(match self.ask(&ask).await? {
+            Ok(match self.evaluate_answer(&call).await? {
                 Answer::Done(outcome) => Some(outcome),
                 Answer::Pending(id) => {
                     pending = Some(id);
@@ -503,7 +504,9 @@ impl View {
     async fn settle(&self) -> Result<(), EvalError> {
         poll_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
-            let busy = self.js("globalThis.__mini ? __mini.busy() : 0").await?;
+            let busy = self
+                .evaluate("globalThis.__mini ? __mini.busy() : 0")
+                .await?;
             Ok((matches!(busy, JSValue::Number(n) if n == 0.0) && !self.loading()).then_some(()))
         })
         .await
@@ -536,8 +539,7 @@ struct Delegate {
     mounts: Vec<(String, PathBuf)>,
     backend: RefCell<Option<Backend>>,
     rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
-    /// Until the boot load is answered.
-    blank: Cell<bool>,
+    boot_load_pending: Cell<bool>,
     loads_completed: Cell<u64>,
     loads_expected: Cell<u64>,
     /// Why the last main-frame load failed, for `navigate` to raise.
@@ -555,8 +557,8 @@ impl WebViewDelegate for Delegate {
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         let request = load.request();
         let url = request.url.as_url().clone();
-        if self.blank.get() && request.is_for_main_frame && url.as_str() == BLANK_URL {
-            self.blank.set(false);
+        if self.boot_load_pending.get() && request.is_for_main_frame && url.as_str() == BLANK_URL {
+            self.boot_load_pending.set(false);
             return respond(
                 load,
                 &url,
