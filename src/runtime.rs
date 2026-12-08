@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -250,8 +250,25 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
     })
 }
 
-fn view(id: ViewId) -> Option<Rc<View>> {
-    engine().views.borrow().get(&id).cloned()
+fn view(id: ViewId) -> Result<Rc<View>, EvalError> {
+    engine().views.borrow().get(&id).cloned().ok_or_else(closed)
+}
+
+/// Polls `ready` every millisecond until it answers, failing with `what` after `TIMEOUT`.
+async fn poll_until<T>(
+    what: &str,
+    mut ready: impl AsyncFnMut() -> Result<Option<T>, EvalError>,
+) -> Result<T, EvalError> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(value) = ready().await? {
+            return Ok(value);
+        }
+        if Instant::now() > deadline {
+            return Err(EvalError::Other(what.into()));
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 fn closed() -> EvalError {
@@ -270,10 +287,7 @@ async fn handle(command: Command) {
             wait,
             reply,
         } => {
-            let outcome = match view(id) {
-                Some(view) => view.eval(source, wait).await,
-                None => Err(closed()),
-            };
+            let outcome = async { view(id)?.eval(source, wait).await }.await;
             reply.send(outcome).ok();
         }
         Command::Navigate {
@@ -281,10 +295,7 @@ async fn handle(command: Command) {
             url,
             reply,
         } => {
-            let outcome = match view(id) {
-                Some(view) => view.navigate(&url).await,
-                None => Err(closed()),
-            };
+            let outcome = async { view(id)?.navigate(&url).await }.await;
             reply.send(outcome).ok();
         }
         Command::InstallFetchBackend {
@@ -292,7 +303,7 @@ async fn handle(command: Command) {
             backend,
             reply,
         } => {
-            if let Some(view) = view(id) {
+            if let Ok(view) = view(id) {
                 *view.delegate.backend.borrow_mut() = Some(backend);
             }
             reply.send(()).ok();
@@ -303,16 +314,15 @@ async fn handle(command: Command) {
             callable,
             reply,
         } => {
-            let outcome = match view(id) {
-                Some(view) => {
-                    view.delegate
-                        .rust_functions
-                        .borrow_mut()
-                        .insert(name.clone(), callable);
-                    view.eval(bind_rust_js(&name), Wait::None).await
-                }
-                None => Err(closed()),
-            };
+            let outcome = async {
+                let view = view(id)?;
+                view.delegate
+                    .rust_functions
+                    .borrow_mut()
+                    .insert(name.clone(), callable);
+                view.eval(bind_rust_js(&name), Wait::None).await
+            }
+            .await;
             reply.send(outcome).ok();
         }
         Command::ClearSiteData { reply } => {
@@ -347,7 +357,8 @@ fn json(s: &str) -> String {
 
 async fn open(mounts: Vec<(String, PathBuf)>) -> ViewId {
     let engine = engine();
-    let delegate = Rc::new(Delegate {
+    let delegate = Rc::new_cyclic(|me| Delegate {
+        me: me.clone(),
         mounts,
         backend: RefCell::default(),
         rust_functions: RefCell::default(),
@@ -365,15 +376,15 @@ async fn open(mounts: Vec<(String, PathBuf)>) -> ViewId {
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
-    // A load issued before the initial about:blank completes is lost.
-    let deadline = Instant::now() + TIMEOUT;
-    while view.webview.load_status() != LoadStatus::Complete && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    view.delegate.expect_load();
-    view.webview
-        .load(Url::parse(BLANK_URL).expect("BLANK_URL parses"));
-    if let Err(e) = view.settle_loads().await {
+    let booted = async {
+        // A load issued before the initial about:blank completes is lost.
+        view.settle_loads().await?;
+        view.delegate.expect_load();
+        view.webview
+            .load(Url::parse(BLANK_URL).expect("BLANK_URL parses"));
+        view.settle_loads().await
+    };
+    if let Err(e) = booted.await {
         panic!("the blank page did not load: {e:?}");
     }
     id
@@ -398,14 +409,10 @@ impl View {
     }
 
     async fn settle_loads(&self) -> Result<(), EvalError> {
-        let deadline = Instant::now() + TIMEOUT;
-        while self.loading() {
-            if Instant::now() > deadline {
-                return Err(EvalError::Other("the page did not finish loading".into()));
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        Ok(())
+        poll_until("the page did not finish loading", async || {
+            Ok((!self.loading()).then_some(()))
+        })
+        .await
     }
 
     /// Runs `script` and answers its completion value. A document a navigation is replacing
@@ -463,30 +470,27 @@ impl View {
 
     async fn eval(&self, source: String, wait: Wait) -> EvalOutcome {
         let script = format!("__mini.run({}, {})", json(&source), wait != Wait::None);
-        let deadline = Instant::now() + TIMEOUT;
-        let mut answer = self.ask(&script).await?;
+        let mut pending = None;
         // shortcut: polls the parked promise every millisecond; a callback from page JS would
         // answer sooner, if eval latency ever matters.
-        let outcome = loop {
-            let id = match answer {
-                Answer::Done(outcome) => break outcome,
-                Answer::Pending(id) => id,
-                Answer::Wait => unreachable!("only `take` answers Wait"),
+        let outcome = poll_until("the eval's promise never settled", async || {
+            let ask = match pending {
+                None => script.clone(),
+                Some(id) => format!("__mini.take({id})"),
             };
-            loop {
-                if Instant::now() > deadline {
-                    return Err(EvalError::Other("the eval's promise never settled".into()));
+            Ok(match self.ask(&ask).await? {
+                Answer::Done(outcome) => Some(outcome),
+                Answer::Pending(id) => {
+                    pending = Some(id);
+                    None
                 }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                match self.ask(&format!("__mini.take({id})")).await? {
-                    Answer::Wait => {}
-                    other => {
-                        answer = other;
-                        break;
-                    }
+                Answer::Wait => {
+                    assert!(pending.is_some(), "only `take` answers Wait");
+                    None
                 }
-            }
-        };
+            })
+        })
+        .await?;
         if wait == Wait::Settle {
             self.settle().await?;
         }
@@ -497,20 +501,12 @@ impl View {
     /// timer pending. The busy check is itself an eval, so it runs after any task the caller's
     /// action queued; a navigation that task started is already expected by then.
     async fn settle(&self) -> Result<(), EvalError> {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
+        poll_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
             let busy = self.js("globalThis.__mini ? __mini.busy() : 0").await?;
-            if matches!(busy, JSValue::Number(n) if n == 0.0) && !self.loading() {
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                return Err(EvalError::Other(
-                    "requests or timers kept the page busy".into(),
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+            Ok((matches!(busy, JSValue::Number(n) if n == 0.0) && !self.loading()).then_some(()))
+        })
+        .await
     }
 
     async fn navigate(&self, url: &str) -> EvalOutcome {
@@ -535,6 +531,8 @@ impl View {
 /// Answers every load of its `WebView` -- the blank boot page, Rust calls, resource mounts and
 /// the fetch backend, in that order -- and counts document loads, which a settle waits on.
 struct Delegate {
+    /// Itself, for the fetch tasks that outlive a `load_web_resource` call.
+    me: Weak<Delegate>,
     mounts: Vec<(String, PathBuf)>,
     backend: RefCell<Option<Backend>>,
     rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
@@ -608,12 +606,7 @@ impl WebViewDelegate for Delegate {
             headers: request_headers(&request.headers),
             body: request.body.clone(),
         };
-        let delegate = engine()
-            .views
-            .borrow()
-            .values()
-            .find(|v| v.webview == webview)
-            .map(|v| v.delegate.clone());
+        let delegate = self.me.clone();
         tokio::task::spawn_local(async move {
             let id = request.id.clone();
             let outcome = tokio::select! {
@@ -625,7 +618,7 @@ impl WebViewDelegate for Delegate {
                     return;
                 }
             };
-            match (outcome, delegate) {
+            match (outcome, delegate.upgrade()) {
                 (Ok(response), _) => {
                     let headers: Vec<(&str, &str)> = response
                         .headers
