@@ -825,7 +825,8 @@ impl Handle {
 /// One page: a `WebView` on the engine thread, booted at [`BLANK_URL`].
 pub struct Runtime {
     view: ViewId,
-    // Behind a Mutex only so `close()` can take `&self`.
+    // A Mutex, not an AtomicBool: `close()` holds it until the page is gone, so a concurrent
+    // second `close()` blocks too instead of returning early.
     open: Mutex<bool>,
 }
 
