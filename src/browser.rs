@@ -116,13 +116,13 @@ fn event_class(event_type: &str) -> &'static str {
     }
 }
 
-/// Deliberately not run through `element_js`'s `this`-scoping: `__mini.awaitSettle` derefs
+/// Deliberately not run through `element_js`'s `this`-scoping: `__mini.withElement` derefs
 /// `handle` itself, so wrapping it in a second, redundant lookup would just risk the two
 /// disagreeing if the element is removed between them. `js`, when given, runs against the
 /// element first (used by `fill` to set the value before dispatching).
 fn dispatch_js(handle: i64, event: &str, event_init_js: &str, js: &str) -> String {
     format!(
-        "__mini.awaitSettle({handle}, el => {{\n  {js};\n  el.dispatchEvent(new {event_cls}({event}, {event_init_js}));\n}});",
+        "__mini.withElement({handle}, el => {{\n  {js};\n  el.dispatchEvent(new {event_cls}({event}, {event_init_js}));\n}});",
         event_cls = event_class(event),
         event = json_str(event),
     )
