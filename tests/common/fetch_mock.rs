@@ -232,7 +232,8 @@ pub const APP_URL: &str = "http://app.example.com/";
 /// A runtime with the mock installed as its fetch backend, showing an empty page at [`APP_URL`].
 pub fn runtime_with_mock(mock: &MockFetchBackend) -> Runtime {
     let rt = Runtime::new("{}");
-    rt.send_install_fetch_backend(Arc::new(mock.clone()))
+    rt.handle()
+        .send_install_fetch_backend(Arc::new(mock.clone()))
         .blocking_recv()
         .expect("fetch backend installed");
     mock.html(APP_URL, "");

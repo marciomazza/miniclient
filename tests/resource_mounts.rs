@@ -86,11 +86,12 @@ fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Runtime {
         })
         .collect();
     let rt = Runtime::new(&format!("{{{}}}", entries.join(", ")));
-    rt.send_install_fetch_backend(std::sync::Arc::new(
-        common::fetch_mock::MockFetchBackend::new(),
-    ))
-    .blocking_recv()
-    .expect("fetch backend installed");
+    rt.handle()
+        .send_install_fetch_backend(std::sync::Arc::new(
+            common::fetch_mock::MockFetchBackend::new(),
+        ))
+        .blocking_recv()
+        .expect("fetch backend installed");
     rt
 }
 

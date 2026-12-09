@@ -792,13 +792,14 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
 
 /// A cheap, clonable handle onto a [`Runtime`]'s page, usable after the `Runtime` itself is
 /// dropped or closed: `browser::Element` keeps one. Its evals then fail instead of panicking.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Handle {
     view: ViewId,
 }
 
 impl Handle {
-    /// Same contract as [`Runtime::send_eval`].
+    /// Queues a script and hands back the channel its result will arrive on, so the caller
+    /// decides whether to block on it or await it.
     pub fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
         let (reply, rx) = oneshot::channel();
         send(Command::Eval {
@@ -816,6 +817,33 @@ impl Handle {
         send(Command::Navigate {
             view: self.view,
             url: url.to_string(),
+            reply,
+        });
+        rx
+    }
+
+    /// Binds the global `name` to `callable`, in this document and every one that replaces it.
+    pub fn send_register_rust_function(
+        &self,
+        name: String,
+        callable: Arc<RustCallable>,
+    ) -> oneshot::Receiver<EvalOutcome> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::RegisterRustFunction {
+            view: self.view,
+            name,
+            callable,
+            reply,
+        });
+        rx
+    }
+
+    /// Sends every later request of this page to `backend`.
+    pub fn send_install_fetch_backend(&self, backend: Backend) -> oneshot::Receiver<()> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::InstallFetchBackend {
+            view: self.view,
+            backend,
             reply,
         });
         rx
@@ -847,41 +875,8 @@ impl Runtime {
         }
     }
 
-    /// Queues a script and hands back the channel its result will arrive on, so the caller
-    /// decides whether to block on it or await it.
-    pub fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
-        self.handle().send_eval(source, wait)
-    }
-
     pub fn handle(&self) -> Handle {
         Handle { view: self.view }
-    }
-
-    /// Binds the global `name` to `callable`, in this document and every one that replaces it.
-    pub fn send_register_rust_function(
-        &self,
-        name: String,
-        callable: Arc<RustCallable>,
-    ) -> oneshot::Receiver<EvalOutcome> {
-        let (reply, rx) = oneshot::channel();
-        send(Command::RegisterRustFunction {
-            view: self.view,
-            name,
-            callable,
-            reply,
-        });
-        rx
-    }
-
-    /// Sends every later request of this page to `backend`.
-    pub fn send_install_fetch_backend(&self, backend: Backend) -> oneshot::Receiver<()> {
-        let (reply, rx) = oneshot::channel();
-        send(Command::InstallFetchBackend {
-            view: self.view,
-            backend,
-            reply,
-        });
-        rx
     }
 
     /// Empties the cookie jar and `localStorage`; `sessionStorage` already belongs to the WebView.
@@ -941,16 +936,18 @@ mod tests {
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
         let rt = Runtime::new("{}");
-        rt.send_eval(
-            "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
-            Wait::None,
-        )
-        .blocking_recv()
-        .expect("channel must not drop")
-        .expect("script must not error");
+        rt.handle()
+            .send_eval(
+                "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
+                Wait::None,
+            )
+            .blocking_recv()
+            .expect("channel must not drop")
+            .expect("script must not error");
 
         let started = std::time::Instant::now();
-        rt.send_eval("Promise.resolve(1)".into(), Wait::Settle)
+        rt.handle()
+            .send_eval("Promise.resolve(1)".into(), Wait::Settle)
             .blocking_recv()
             .expect("channel must not drop")
             .expect("settled eval must not error");
@@ -960,13 +957,15 @@ mod tests {
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
         let rt = Runtime::new("{}");
-        rt.send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
+        rt.handle()
+            .send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
             .blocking_recv()
             .expect("channel must not drop")
             .expect("script must not error");
 
         let started = std::time::Instant::now();
-        rt.send_eval("Promise.resolve(1)".into(), Wait::Promise)
+        rt.handle()
+            .send_eval("Promise.resolve(1)".into(), Wait::Promise)
             .blocking_recv()
             .expect("channel must not drop")
             .expect("eval must not error");

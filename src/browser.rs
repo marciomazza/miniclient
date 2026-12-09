@@ -32,7 +32,7 @@ fn json_opt_str(s: Option<&str>) -> String {
 /// Wraps `code` in a strict-mode function bound to the deref'd element as `this`, throwing if
 /// the element's gone (removed from the DOM, or GC'd). Binding a custom `this` requires a
 /// function, so declarations inside never reach `globalThis` regardless -- unlike the
-/// top-level scripts `fast_eval`/`promise_eval`/`full_eval` run directly against `globalThis` with no wrapper
+/// top-level scripts [`eval`] runs directly against `globalThis` with no wrapper
 /// at all. Strict mode adds one more difference from that unwrapped case: an undeclared
 /// assignment throws instead of silently creating a global.
 fn element_js(handle: i64, code: &str) -> String {
@@ -77,27 +77,11 @@ fn query_js(code: &str) -> String {
     format!("(() => eval({}))();", json_str(code))
 }
 
-async fn fast_eval(runtime: &runtime::Handle, source: String) -> EvalOutcome {
+/// [`Wait::None`] backs the read-only queries, [`Wait::Promise`] the generic `eval` escape
+/// hatches, and [`Wait::Settle`] every mutation and navigation.
+async fn eval(runtime: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome {
     runtime
-        .send_eval(source, Wait::None)
-        .await
-        .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))
-}
-
-/// Promise-only eval -- backs the generic `eval` escape hatch, which doesn't wait for unrelated
-/// pending page work.
-async fn promise_eval(runtime: &runtime::Handle, source: String) -> EvalOutcome {
-    runtime
-        .send_eval(source, Wait::Promise)
-        .await
-        .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))
-}
-
-/// Settle-wait eval (promise resolved, event loop drained to idle) -- the path every mutation
-/// and navigation method below uses; the generic `eval` escape hatches don't settle.
-async fn full_eval(runtime: &runtime::Handle, source: String) -> EvalOutcome {
-    runtime
-        .send_eval(source, Wait::Settle)
+        .send_eval(source, wait)
         .await
         .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))
 }
@@ -137,7 +121,7 @@ fn resolve_match(
     outcome: EvalOutcome,
 ) -> Result<Option<Element>, EvalError> {
     let (handle, _tag) = decode::<MatchJs>(outcome?)?;
-    Ok(handle.map(|h| Element::new(runtime.clone(), h)))
+    Ok(handle.map(|h| Element::new(*runtime, h)))
 }
 
 type MatchesJs = Vec<(i64, String)>;
@@ -149,7 +133,7 @@ fn resolve_matches(
     let matches: MatchesJs = decode(outcome?)?;
     Ok(matches
         .into_iter()
-        .map(|(id, _tag)| Element::new(runtime.clone(), id))
+        .map(|(id, _tag)| Element::new(*runtime, id))
         .collect())
 }
 
@@ -224,7 +208,12 @@ impl Page {
         text: Option<&str>,
     ) -> Result<Option<Element>, EvalError> {
         let handle = self.runtime().handle();
-        let outcome = fast_eval(&handle, query_js(&find_js("document", selector, text))).await;
+        let outcome = eval(
+            &handle,
+            query_js(&find_js("document", selector, text)),
+            Wait::None,
+        )
+        .await;
         resolve_match(&handle, outcome)
     }
 
@@ -235,7 +224,12 @@ impl Page {
         text: Option<&str>,
     ) -> Result<Vec<Element>, EvalError> {
         let handle = self.runtime().handle();
-        let outcome = fast_eval(&handle, query_js(&find_all_js("document", selector, text))).await;
+        let outcome = eval(
+            &handle,
+            query_js(&find_all_js("document", selector, text)),
+            Wait::None,
+        )
+        .await;
         resolve_matches(&handle, outcome)
     }
 
@@ -250,7 +244,7 @@ impl Page {
         &self,
         backend: Arc<dyn ops::FetchBackend + Send + Sync>,
     ) -> oneshot::Receiver<()> {
-        self.runtime.send_install_fetch_backend(backend)
+        self.runtime.handle().send_install_fetch_backend(backend)
     }
 
     /// Fetch and load the document at `url`, resolved against the current one. Cookies and
@@ -277,14 +271,14 @@ impl Element {
     }
 
     async fn read(&self, code: &str) -> EvalOutcome {
-        fast_eval(&self.runtime, element_js(self.handle, code)).await
+        eval(&self.runtime, element_js(self.handle, code), Wait::None).await
     }
 
     /// Generic escape-hatch eval, `this` bound to this element -- backs the Python facade's
     /// `Element.eval()`. Unlike [`read`](Self::read), waits for a returned promise, but not for
     /// the event loop to drain.
     pub async fn eval(&self, code: &str) -> EvalOutcome {
-        promise_eval(&self.runtime, element_js(self.handle, code)).await
+        eval(&self.runtime, element_js(self.handle, code), Wait::Promise).await
     }
 
     pub async fn text(&self) -> Result<String, EvalError> {
@@ -314,7 +308,7 @@ impl Element {
     /// been removed from the DOM).
     pub async fn parent(&self) -> Result<Option<Element>, EvalError> {
         let (handle, _tag) = decode::<MatchJs>(self.read(PARENT_JS).await?)?;
-        Ok(handle.map(|h| Element::new(self.runtime.clone(), h)))
+        Ok(handle.map(|h| Element::new(self.runtime, h)))
     }
 
     /// Like [`Page::find`], scoped to this element's descendants.
@@ -349,7 +343,7 @@ impl Element {
             None => DEFAULT_EVENT_INIT_JS.to_string(),
         };
         let js = dispatch_js(self.handle, event, &event_init_js, "");
-        full_eval(&self.runtime, js).await?;
+        eval(&self.runtime, js, Wait::Settle).await?;
         Ok(())
     }
 
@@ -363,7 +357,7 @@ impl Element {
         let event_init_js = serde_json::json!({"bubbles": true}).to_string();
         let set_value_js = format!("el.value = {}", json_str(value));
         let js = dispatch_js(self.handle, "change", &event_init_js, &set_value_js);
-        full_eval(&self.runtime, js).await?;
+        eval(&self.runtime, js, Wait::Settle).await?;
         Ok(())
     }
 
@@ -371,7 +365,7 @@ impl Element {
     pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
         let set_value_js = format!("el.value = {}", json_str(value));
         let js = dispatch_js(self.handle, "input", DEFAULT_EVENT_INIT_JS, &set_value_js);
-        full_eval(&self.runtime, js).await?;
+        eval(&self.runtime, js, Wait::Settle).await?;
         Ok(())
     }
 
@@ -380,20 +374,26 @@ impl Element {
     /// Callable on any `Element` here: `__mini.submit` itself rejects a non-`<form>` handle, so
     /// there's no need for this core to split out its own `FormElement` to enforce that.
     pub async fn request_submit(&self) -> Result<(), EvalError> {
-        full_eval(&self.runtime, format!("__mini.submit({})", self.handle)).await?;
+        eval(
+            &self.runtime,
+            format!("__mini.submit({})", self.handle),
+            Wait::Settle,
+        )
+        .await?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Browser, fast_eval, full_eval};
+    use super::{Browser, eval};
     use crate::runtime::Wait;
 
     #[tokio::test]
     async fn find_locates_an_element_and_reads_it_back() {
         let page = Browser::new("{}", false).new_page();
         page.runtime()
+            .handle()
             .send_eval(
                 r#"document.body.innerHTML = '<p id="a">hello <b>world</b></p>';"#.into(),
                 Wait::None,
@@ -415,6 +415,7 @@ mod tests {
     async fn find_with_text_filters_matches() {
         let page = Browser::new("{}", false).new_page();
         page.runtime()
+            .handle()
             .send_eval(
                 "document.body.innerHTML = '<p>no</p><p>yes match</p>';".into(),
                 Wait::None,
@@ -436,6 +437,7 @@ mod tests {
     async fn parent_and_nested_find_walk_the_tree() {
         let page = Browser::new("{}", false).new_page();
         page.runtime()
+            .handle()
             .send_eval(
                 r#"document.body.innerHTML = '<div id="outer"><span>child</span></div>';"#.into(),
                 Wait::None,
@@ -463,6 +465,7 @@ mod tests {
     async fn element_outlives_a_closed_page_without_panicking() {
         let page = Browser::new("{}", false).new_page();
         page.runtime()
+            .handle()
             .send_eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap()
@@ -480,6 +483,7 @@ mod tests {
     async fn element_outlives_a_dropped_page_without_panicking() {
         let page = Browser::new("{}", false).new_page();
         page.runtime()
+            .handle()
             .send_eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap()
@@ -490,15 +494,16 @@ mod tests {
         assert!(p.text().await.is_err());
     }
 
-    /// `fast_eval` (backing read-only methods like `text`) never waits for the event loop to
-    /// drain; `full_eval` (backing mutations and navigation) always does.
+    /// [`Wait::None`] (backing read-only methods like `text`) never waits for the event loop to
+    /// drain; [`Wait::Settle`] (backing mutations and navigation) always does.
     /// A pending short timer distinguishes them: only the settle-waiting path observes its
     /// effect. Long enough that the page, which runs on its own, cannot fire it first.
     #[tokio::test]
-    async fn fast_eval_does_not_drain_while_full_eval_does() {
+    async fn no_wait_does_not_drain_while_settle_does() {
         let page = Browser::new("{}", false).new_page();
         let handle = page.runtime().handle();
         page.runtime()
+            .handle()
             .send_eval(
                 "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
                 Wait::None,
@@ -507,17 +512,20 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // fast_eval: no settle-wait, so it answers before the timer fires.
-        let before = fast_eval(&handle, "window.__ran".to_string())
+        // No settle-wait, so it answers before the timer fires.
+        let before = eval(&handle, "window.__ran".to_string(), Wait::None)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(before, "0");
 
-        // full_eval: waits out the still-pending timer after its own (unrelated, non-promise)
+        // Settle waits out the still-pending timer after its own (unrelated, non-promise)
         // script.
-        full_eval(&handle, "1".to_string()).await.unwrap().unwrap();
-        let after = fast_eval(&handle, "window.__ran".to_string())
+        eval(&handle, "1".to_string(), Wait::Settle)
+            .await
+            .unwrap()
+            .unwrap();
+        let after = eval(&handle, "window.__ran".to_string(), Wait::None)
             .await
             .unwrap()
             .unwrap();
