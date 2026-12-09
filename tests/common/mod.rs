@@ -110,7 +110,8 @@ pub fn refusal(outcome: EvalOutcome) -> String {
 }
 
 fn eval_blocking(rt: &Runtime, src: &str, wait: Wait) -> EvalOutcome {
-    rt.send_eval(format!("{{ {src} }}"), wait)
+    rt.handle()
+        .send_eval(format!("{{ {src} }}"), wait)
         .blocking_recv()
         .expect("isolate thread answered")
 }
@@ -140,7 +141,8 @@ pub fn decode_outcome<T: serde::de::DeserializeOwned>(outcome: EvalOutcome) -> T
 }
 
 async fn aeval_outcome(rt: &Runtime, src: &str, wait: Wait) -> EvalOutcome {
-    rt.send_eval(format!("{{ {src} }}"), wait)
+    rt.handle()
+        .send_eval(format!("{{ {src} }}"), wait)
         .await
         .expect("isolate thread answered")
 }

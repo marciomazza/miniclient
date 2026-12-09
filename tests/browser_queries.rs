@@ -65,6 +65,7 @@ async fn page_eval_returns_completion_value_and_awaits_a_promise() {
     let page = Browser::new("{}", false).new_page();
     let v: i64 = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("1; 2; 3".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -72,6 +73,7 @@ async fn page_eval_returns_completion_value_and_awaits_a_promise() {
     assert_eq!(v, 3);
     let v: i64 = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("1; Promise.resolve(3)".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -83,12 +85,14 @@ async fn page_eval_returns_completion_value_and_awaits_a_promise() {
 async fn page_eval_declarations_persist_on_global_scope() {
     let page = Browser::new("{}", false).new_page();
     page.runtime()
+        .handle()
         .send_eval("var x = 1".into(), Wait::Promise)
         .await
         .unwrap()
         .unwrap();
     let x: i64 = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("x".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -100,12 +104,14 @@ async fn page_eval_declarations_persist_on_global_scope() {
 async fn page_eval_allows_implicit_global_assignment() {
     let page = Browser::new("{}", false).new_page();
     page.runtime()
+        .handle()
         .send_eval("undeclaredGlobal = 1".into(), Wait::Promise)
         .await
         .unwrap()
         .unwrap();
     let v: i64 = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("undeclaredGlobal".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -143,6 +149,7 @@ async fn element_parent_is_none_for_root_html_element() {
 async fn fill_sets_value_and_dispatches_change() {
     let page = page_with("<input id='inp' value='old'>").await;
     page.runtime()
+        .handle()
         .send_eval(
             "document.getElementById('inp').addEventListener('change', \
              () => { window.__fired = true; })"
@@ -156,6 +163,7 @@ async fn fill_sets_value_and_dispatches_change() {
     inp.fill("new").await.unwrap();
     let value: String = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("document.querySelector('#inp').value".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -163,6 +171,7 @@ async fn fill_sets_value_and_dispatches_change() {
     assert_eq!(value, "new");
     let fired: bool = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("window.__fired".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -174,6 +183,7 @@ async fn fill_sets_value_and_dispatches_change() {
 async fn type_sets_value_and_dispatches_input() {
     let page = page_with("<input id='inp' value='old'>").await;
     page.runtime()
+        .handle()
         .send_eval(
             "document.getElementById('inp').addEventListener('input', \
              () => { window.__fired = true; })"
@@ -187,6 +197,7 @@ async fn type_sets_value_and_dispatches_input() {
     inp.r#type("new").await.unwrap();
     let value: String = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("document.querySelector('#inp').value".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -194,6 +205,7 @@ async fn type_sets_value_and_dispatches_input() {
     assert_eq!(value, "new");
     let fired: bool = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("window.__fired".into(), Wait::Promise)
             .await
             .unwrap(),
@@ -208,6 +220,7 @@ async fn fill_works_on_a_textarea() {
     ta.fill("new").await.unwrap();
     let value: String = decode_outcome(
         page.runtime()
+            .handle()
             .send_eval("document.querySelector('#ta').value".into(), Wait::Promise)
             .await
             .unwrap(),

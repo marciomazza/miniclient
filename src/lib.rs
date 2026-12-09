@@ -111,6 +111,7 @@ impl Page {
         let outcome = self
             .0
             .runtime()
+            .handle()
             .send_eval(source, Wait::Promise)
             .await
             .map_err(closed)?;

@@ -16,6 +16,7 @@ use common::{aeval_async, arun_async};
 /// here, its `blocking_recv` panics inside an async `tokio::test`.
 async fn eval_str(runtime: &_miniclient::runtime::Runtime, src: &str) -> String {
     let json = runtime
+        .handle()
         .send_eval(format!("{{ {src} }}"), Wait::Promise)
         .await
         .expect("channel must not drop")
@@ -555,6 +556,7 @@ async fn goto_isolates_globals_and_timers_across_navigations() {
 
     // Give page A's pending timer a chance to fire; goto() must have cleared it.
     page.runtime()
+        .handle()
         .send_eval(
             "new Promise(resolve => setTimeout(resolve, 50))".into(),
             Wait::Promise,
@@ -637,6 +639,7 @@ async fn goto_after_hash_change_does_not_hang() {
 
     page.goto("http://localhost/a").await.unwrap();
     page.runtime()
+        .handle()
         .send_eval("location.hash = '#x'".into(), Wait::Promise)
         .await
         .expect("channel must not drop")

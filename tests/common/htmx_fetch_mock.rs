@@ -255,7 +255,8 @@ impl HtmxFetchMock {
                 }),
             ),
         ] {
-            rt.send_register_rust_function(name.to_string(), f)
+            rt.handle()
+                .send_register_rust_function(name.to_string(), f)
                 .blocking_recv()
                 .expect("isolate thread answered")
                 .unwrap_or_else(|e| panic!("{name} bound: {e:?}"));
