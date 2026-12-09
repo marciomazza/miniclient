@@ -3,13 +3,13 @@
 
 mod common;
 
-use common::{EvalExt, Runtime, runtime};
+use common::{EvalExt, Page, runtime};
 
 type Pairs = Vec<(String, String)>;
 
 /// Build a form from `html`, collect its FormData, return the `(name, value)` entries.
 /// The case HTML only ever uses double quotes, so a single-quoted JS string is safe.
-fn form_pairs(rt: &Runtime, html: &str) -> Pairs {
+fn form_pairs(rt: &Page, html: &str) -> Pairs {
     let js = format!(
         r#"
           const wrap = document.createElement('div');
@@ -22,7 +22,7 @@ fn form_pairs(rt: &Runtime, html: &str) -> Pairs {
 }
 
 /// Run `js` against a fresh FormData `fd`, return the resulting `(name, value)` entries.
-fn set_pairs(rt: &Runtime, js: &str) -> Pairs {
+fn set_pairs(rt: &Page, js: &str) -> Pairs {
     let js = format!(
         r#"
           const fd = new FormData();

@@ -21,11 +21,7 @@ async fn document_cookie_reaches_request_cookie_header() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://testserver/").await.unwrap();
-    common::arun_async(
-        &page.runtime(),
-        "document.cookie = 'sessionid=abc123; path=/'",
-    )
-    .await;
+    common::arun_async(&page, "document.cookie = 'sessionid=abc123; path=/'").await;
 
     page.goto("http://testserver/").await.unwrap();
     let cookie_header = mock
@@ -42,7 +38,7 @@ async fn a_new_page_starts_without_cookies_or_web_storage() {
     let browser = Browser::new("{}", false);
     let first = browser.new_page();
     common::arun_async(
-        &first.runtime(),
+        &first,
         "document.cookie = 'sid=abc'; localStorage.setItem('k', 'v'); \
          sessionStorage.setItem('k', 'v')",
     )
@@ -51,7 +47,7 @@ async fn a_new_page_starts_without_cookies_or_web_storage() {
 
     let second = browser.new_page();
     let left: (String, Option<String>, Option<String>) = aeval_async(
-        &second.runtime(),
+        &second,
         "[document.cookie, localStorage.getItem('k'), sessionStorage.getItem('k')]",
     )
     .await;
@@ -81,7 +77,7 @@ async fn set_cookie_response_reaches_document_cookie_unless_http_only() {
         page.install_fetch_backend(Arc::new(mock.clone())).await;
 
         page.goto("http://testserver/login").await.unwrap();
-        let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
+        let document_cookie: String = aeval_async(&page, "document.cookie").await;
         assert_eq!(document_cookie, expected_document_cookie);
     }
 }
@@ -105,7 +101,7 @@ async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://testserver/login").await.unwrap();
-    let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
+    let document_cookie: String = aeval_async(&page, "document.cookie").await;
     assert_eq!(document_cookie, "sessionid=rotated");
 }
 
@@ -123,7 +119,7 @@ async fn secure_cookie_sticks_on_http_localhost() {
     let mock = MockFetchBackend::new();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
     open(&page, &mock, "<p></p>").await;
-    common::arun_async(&page.runtime(), "document.cookie = 'a=1; Secure'").await;
-    let document_cookie: String = aeval_async(&page.runtime(), "document.cookie").await;
+    common::arun_async(&page, "document.cookie = 'a=1; Secure'").await;
+    let document_cookie: String = aeval_async(&page, "document.cookie").await;
     assert_eq!(document_cookie, "a=1");
 }

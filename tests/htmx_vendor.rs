@@ -3,7 +3,7 @@ mod common;
 use std::path::Path;
 
 use common::htmx_fetch_mock::HtmxFetchMock;
-use common::{EvalExt, Runtime, load_scripts};
+use common::{EvalExt, Page, load_scripts};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 const HTMX_TEST_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/test");
@@ -121,7 +121,7 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
         r#"{{"http://localhost/vendor/": {VENDOR_HTMX_SRC:?},
             "http://localhost/test/": {HTMX_TEST_ROOT:?}}}"#
     );
-    let rt = Runtime::new(&mounts);
+    let rt = Page::open(&mounts);
     let mock = HtmxFetchMock::new();
     rt.handle()
         .send_install_fetch_backend(std::sync::Arc::new(mock.clone()))

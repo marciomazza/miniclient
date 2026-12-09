@@ -110,7 +110,6 @@ impl Page {
     async fn eval(&self, source: String) -> PyResult<Py<PyAny>> {
         let outcome = self
             .0
-            .runtime()
             .handle()
             .send_eval(source, Wait::Promise)
             .await
@@ -148,12 +147,11 @@ impl Page {
         Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
     }
 
-    /// Detaches from the interpreter while waiting, same as `eval`: `close()` blocks on the
-    /// isolate thread joining, and that thread needs the GIL back to drop any `Py<PyAny>`
-    /// callable still held in `OpState` (the fetch backend) or to finish an in-flight
-    /// `op_fetch_hop` await -- holding the GIL here would deadlock against that.
+    /// Detaches from the interpreter while waiting, same as `eval`: `close()` blocks until the
+    /// engine thread has dropped the page, and that can need the GIL back to drop the Python
+    /// fetch backend or finish an in-flight fetch -- holding the GIL here could deadlock.
     fn close(&self, py: Python<'_>) {
-        py.detach(|| self.0.runtime().close());
+        py.detach(|| self.0.close());
     }
 
     /// Installs the fetch callables `op_fetch_hop` and `op_fetch_abort` dispatch to. `fetch`
@@ -175,6 +173,7 @@ impl Page {
         };
         let rx = self
             .0
+            .handle()
             .send_install_fetch_backend(std::sync::Arc::new(backend));
         py.detach(|| rx.blocking_recv()).map_err(closed)
     }

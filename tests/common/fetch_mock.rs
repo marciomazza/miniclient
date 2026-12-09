@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 
 use _miniclient::browser::Page;
 use _miniclient::ops::{FetchBackend, FetchRequest, FetchResponse};
-use _miniclient::runtime::Runtime;
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -230,8 +229,8 @@ impl FetchBackend for MockFetchBackend {
 pub const APP_URL: &str = "http://app.example.com/";
 
 /// A runtime with the mock installed as its fetch backend, showing an empty page at [`APP_URL`].
-pub fn runtime_with_mock(mock: &MockFetchBackend) -> Runtime {
-    let rt = Runtime::new("{}");
+pub fn runtime_with_mock(mock: &MockFetchBackend) -> Page {
+    let rt = Page::open("{}");
     rt.handle()
         .send_install_fetch_backend(Arc::new(mock.clone()))
         .blocking_recv()

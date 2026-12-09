@@ -117,8 +117,8 @@ def test_page_context_manager_closes(browser: Browser, httpx_mock: HTTPXMock) ->
 # ---------------------------------------------------------------------------
 # Page GC lifecycle (regression)
 #
-# Runtime has no thread affinity (it owns its own dedicated OS thread and
-# dispatches over a channel — see src/runtime.rs), and close() is idempotent,
+# A page has no thread affinity (the engine runs on its own thread and takes
+# commands over a channel — see src/runtime.rs), and close() is idempotent,
 # so dropping it from anywhere is safe by construction. These guard that a
 # Page/Element still held past close(), or never closed at all, tears down
 # silently instead of raising.

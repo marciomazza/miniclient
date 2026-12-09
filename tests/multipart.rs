@@ -1,6 +1,6 @@
 mod common;
 
-use _miniclient::runtime::Runtime;
+use _miniclient::browser::Page;
 use common::{EvalExt, load_scripts};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
@@ -31,7 +31,7 @@ fn hx_multipart_parses_chunked_straddled_boundaries() {
     // markers straddle chunk edges and chunks arrive after the parser's first read(). Every part
     // must come through whole and in order.
     let mounts = format!(r#"{{"http://localhost/vendor/": {VENDOR_HTMX_SRC:?}}}"#);
-    let rt = Runtime::new(&mounts);
+    let rt = Page::open(&mounts);
     load_scripts(
         &rt,
         &[

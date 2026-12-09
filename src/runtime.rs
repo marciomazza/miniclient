@@ -1,12 +1,12 @@
-//! The page engine: one process-wide Servo on a thread of its own, one `WebView` per
-//! [`Runtime`]. Servo is `!Send` and only advances while that thread spins it, so a `Runtime`
-//! is a handle that sends commands there and receives the answers on channels.
+//! The page engine: one process-wide Servo on a thread of its own, one `WebView` per page.
+//! Servo is `!Send` and only advances while that thread spins it, so a [`Handle`] sends
+//! commands there and receives the answers on channels.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
@@ -25,7 +25,7 @@ use crate::ops::{self, FetchRequest};
 /// What a script produced, as JSON text, or nothing at all for `undefined`/`null`.
 pub type EvalOutcome = Result<Option<String>, EvalError>;
 
-/// A synchronous Rust function page JS can call by name, see [`Runtime::send_register_rust_function`].
+/// A synchronous Rust function page JS can call by name, see [`Handle::send_register_rust_function`].
 pub type RustCallable = dyn Fn(Vec<serde_json::Value>) -> serde_json::Value + Send + Sync;
 
 /// The JS exception an eval raised, with the fields of the thrown `Error` when it was one.
@@ -59,7 +59,7 @@ pub enum Wait {
     Settle,
 }
 
-/// The location every `Runtime` boots at, before anything navigates it. Not `about:blank`:
+/// The location every page boots at, before anything navigates it. Not `about:blank`:
 /// resource mounts and relative URLs in `Page::load` content resolve against it.
 pub const BLANK_URL: &str = "http://localhost/";
 
@@ -790,14 +790,25 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
     }
 }
 
-/// A cheap, clonable handle onto a [`Runtime`]'s page, usable after the `Runtime` itself is
-/// dropped or closed: `browser::Element` keeps one. Its evals then fail instead of panicking.
+/// Points at one page without owning it, so it stays usable after the page is closed: its
+/// commands then fail instead of panicking. `browser::Page` owns the page, and
+/// `browser::Element` keeps one of these.
 #[derive(Clone, Copy)]
 pub struct Handle {
     view: ViewId,
 }
 
 impl Handle {
+    /// Opens a `WebView` at [`BLANK_URL`], blocking until it has booted. Nothing closes it on
+    /// drop: that is the job of whoever owns the page, see [`close`].
+    pub(crate) fn open(mounts: Vec<(String, PathBuf)>) -> Self {
+        let (reply, rx) = std::sync::mpsc::channel();
+        send(Command::Open { mounts, reply });
+        Self {
+            view: rx.recv().expect("the engine thread died opening a page"),
+        }
+    }
+
     /// Queues a script and hands back the channel its result will arrive on, so the caller
     /// decides whether to block on it or await it.
     pub fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
@@ -850,125 +861,66 @@ impl Handle {
     }
 }
 
-/// One page: a `WebView` on the engine thread, booted at [`BLANK_URL`].
-pub struct Runtime {
-    view: ViewId,
-    // A Mutex, not an AtomicBool: `close()` holds it until the page is gone, so a concurrent
-    // second `close()` blocks too instead of returning early.
-    open: Mutex<bool>,
+/// Empties the cookie jar and `localStorage`; `sessionStorage` already belongs to each WebView.
+// shortcut: Servo keeps this storage for every WebView, so this clears every page's at once;
+// upgrade when Servo partitions storage per WebView.
+pub fn clear_site_data() {
+    let (reply, rx) = std::sync::mpsc::channel();
+    send(Command::ClearSiteData { reply });
+    rx.recv().ok();
 }
 
-impl Runtime {
-    /// `resource_mounts_json` is an already-encoded `{url_prefix: directory}` object.
-    pub fn new(resource_mounts_json: &str) -> Self {
-        let mounts: HashMap<String, PathBuf> =
-            serde_json::from_str(resource_mounts_json).expect("mounts are a JSON object");
-        let (reply, rx) = std::sync::mpsc::channel();
-        send(Command::Open {
-            mounts: mounts.into_iter().collect(),
-            reply,
-        });
-        let view = rx.recv().expect("the engine thread died opening a page");
-        Self {
-            view,
-            open: Mutex::new(true),
-        }
-    }
-
-    pub fn handle(&self) -> Handle {
-        Handle { view: self.view }
-    }
-
-    /// Empties the cookie jar and `localStorage`; `sessionStorage` already belongs to the WebView.
-    // shortcut: Servo keeps this storage for every WebView, so this clears the other pages' too;
-    // upgrade when Servo partitions storage per WebView.
-    pub fn clear_site_data(&self) {
-        let (reply, rx) = std::sync::mpsc::channel();
-        send(Command::ClearSiteData { reply });
-        rx.recv().ok();
-    }
-
-    /// Cannot return before the page is gone.
-    pub fn close(&self) {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if !std::mem::replace(&mut *open, false) {
-            return;
-        }
-        let (reply, rx) = std::sync::mpsc::channel();
-        send(Command::Close {
-            view: self.view,
-            reply,
-        });
-        rx.recv().ok();
-    }
-}
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        self.close();
-    }
+/// Closes the page `view` points at, blocking until it is gone. A page already gone is a no-op.
+/// Not a `Handle` method: only the page's owner may close it, never an element pointing at it.
+pub(crate) fn close(view: Handle) {
+    let (reply, rx) = std::sync::mpsc::channel();
+    send(Command::Close {
+        view: view.view,
+        reply,
+    });
+    rx.recv().ok();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Runtime, Wait};
-
-    #[test]
-    fn constructs_and_closes_concurrently() {
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                std::thread::spawn(|| {
-                    for _ in 0..3 {
-                        Runtime::new("{}").close();
-                    }
-                    // The last one closes via Drop instead.
-                    Runtime::new("{}");
-                })
-            })
-            .collect();
-        for thread in threads {
-            thread.join().unwrap();
-        }
-    }
+    use super::{Handle, Wait, close};
 
     // htmx's own 60s per-request timeout is cleared the instant the response arrives; a
     // cleared timer must not keep a settle waiting.
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
-        let rt = Runtime::new("{}");
-        rt.handle()
-            .send_eval(
-                "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
-                Wait::None,
-            )
-            .blocking_recv()
-            .expect("channel must not drop")
-            .expect("script must not error");
+        let rt = Handle::open(Vec::new());
+        rt.send_eval(
+            "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
+            Wait::None,
+        )
+        .blocking_recv()
+        .expect("channel must not drop")
+        .expect("script must not error");
 
         let started = std::time::Instant::now();
-        rt.handle()
-            .send_eval("Promise.resolve(1)".into(), Wait::Settle)
+        rt.send_eval("Promise.resolve(1)".into(), Wait::Settle)
             .blocking_recv()
             .expect("channel must not drop")
             .expect("settled eval must not error");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        close(rt);
     }
 
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
-        let rt = Runtime::new("{}");
-        rt.handle()
-            .send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
+        let rt = Handle::open(Vec::new());
+        rt.send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
             .blocking_recv()
             .expect("channel must not drop")
             .expect("script must not error");
 
         let started = std::time::Instant::now();
-        rt.handle()
-            .send_eval("Promise.resolve(1)".into(), Wait::Promise)
+        rt.send_eval("Promise.resolve(1)".into(), Wait::Promise)
             .blocking_recv()
             .expect("channel must not drop")
             .expect("eval must not error");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        close(rt);
     }
 }

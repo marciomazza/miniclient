@@ -1,11 +1,11 @@
-//! Pyo3-agnostic async core for the ergonomic DOM-query surface, mirroring the
-//! `runtime::Runtime`/pyclass `Page` split in `src/lib.rs`: `browser::Page` wraps
-//! `runtime::Runtime`, driven directly by `cargo test`/`tokio::test`, no pyo3/GIL involved.
+//! Pyo3-agnostic async core for the ergonomic DOM-query surface: `browser::Page` owns one page
+//! of the engine in `runtime`, and the pyclass `Page` in `src/lib.rs` wraps it. Driven directly
+//! by `cargo test`/`tokio::test`, no pyo3/GIL involved.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-
-use tokio::sync::oneshot;
 
 use crate::ops;
 use crate::runtime::{self, EvalError, EvalOutcome, Wait};
@@ -79,9 +79,8 @@ fn query_js(code: &str) -> String {
 
 /// [`Wait::None`] backs the read-only queries, [`Wait::Promise`] the generic `eval` escape
 /// hatches, and [`Wait::Settle`] every mutation and navigation.
-async fn eval(runtime: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome {
-    runtime
-        .send_eval(source, wait)
+async fn eval(view: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome {
+    view.send_eval(source, wait)
         .await
         .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))
 }
@@ -117,43 +116,43 @@ const DEFAULT_EVENT_INIT_JS: &str = "{bubbles: true, cancelable: true}";
 /// Turns a matched `(handle, tagName)` pair into an `Element`, or `None` when nothing matched --
 /// the tag name travels over the wire but isn't needed here.
 fn resolve_match(
-    runtime: &runtime::Handle,
+    view: &runtime::Handle,
     outcome: EvalOutcome,
 ) -> Result<Option<Element>, EvalError> {
     let (handle, _tag) = decode::<MatchJs>(outcome?)?;
-    Ok(handle.map(|h| Element::new(*runtime, h)))
+    Ok(handle.map(|h| Element::new(*view, h)))
 }
 
 type MatchesJs = Vec<(i64, String)>;
 
 fn resolve_matches(
-    runtime: &runtime::Handle,
+    view: &runtime::Handle,
     outcome: EvalOutcome,
 ) -> Result<Vec<Element>, EvalError> {
     let matches: MatchesJs = decode(outcome?)?;
     Ok(matches
         .into_iter()
-        .map(|(id, _tag)| Element::new(*runtime, id))
+        .map(|(id, _tag)| Element::new(*view, id))
         .collect())
 }
 
-/// Boots a blank `Runtime` on its own thread, so the caller only waits when it `recv`s. If the
-/// receiver is dropped first, the thread drops the runtime it just built.
-fn boot_in_background(resource_mounts_json: String) -> Receiver<runtime::Runtime> {
+/// Opens a blank `Page` on its own thread, so the caller only waits when it `recv`s. If the
+/// receiver is dropped first, the thread drops, and so closes, the page it just opened.
+fn boot_in_background(resource_mounts_json: String) -> Receiver<Page> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(runtime::Runtime::new(&resource_mounts_json));
+        let _ = tx.send(Page::open(&resource_mounts_json));
     });
     rx
 }
 
-/// Source of the runtimes its Pages run on. With `preboot`, it keeps one booted ahead in the
-/// background, so taking a runtime rarely waits; without it, nothing boots in the background and
-/// every take boots on the spot, saving that extra isolate.
+/// Source of Pages. With `preboot`, it keeps one opened ahead in the background, so taking a
+/// page rarely waits; without it, nothing opens in the background and every take opens on the
+/// spot, saving that extra `WebView`.
 pub struct Browser {
     resource_mounts_json: String,
     preboot: bool,
-    next: Mutex<Option<Receiver<runtime::Runtime>>>,
+    next: Mutex<Option<Receiver<Page>>>,
 }
 
 impl Browser {
@@ -165,18 +164,16 @@ impl Browser {
         })
     }
 
-    /// Blocks until the runtime is booted. A new page starts with no cookies or storage, like a
-    /// new browser context.
+    /// Blocks until the page is open. A new page starts with no cookies or storage, like a new
+    /// browser context.
     pub fn new_page(self: &Arc<Self>) -> Page {
-        let runtime = self.take();
-        runtime.clear_site_data();
-        Page {
-            runtime: Arc::new(runtime),
-        }
+        let page = self.take();
+        runtime::clear_site_data();
+        page
     }
 
-    /// Blocks until the runtime is booted, outside the lock; the next one is only spawned.
-    fn take(&self) -> runtime::Runtime {
+    /// Blocks until the page is open, outside the lock; the next one is only spawned.
+    fn take(&self) -> Page {
         let ready = {
             let mut next = self.next.lock().expect("buffer mutex poisoned");
             let ready = next
@@ -187,17 +184,40 @@ impl Browser {
             }
             ready
         };
-        ready.recv().expect("the runtime boot thread panicked")
+        ready.recv().expect("the page boot thread panicked")
     }
 }
 
+/// One page: a `WebView` on the engine thread, booted at [`runtime::BLANK_URL`] and closed when
+/// this is dropped.
 pub struct Page {
-    runtime: Arc<runtime::Runtime>,
+    view: runtime::Handle,
+    // A Mutex, not an AtomicBool: `close()` holds it until the page is gone, so a concurrent
+    // second `close()` blocks too instead of returning early.
+    open: Mutex<bool>,
 }
 
 impl Page {
-    pub fn runtime(&self) -> Arc<runtime::Runtime> {
-        self.runtime.clone()
+    /// `resource_mounts_json` is an already-encoded `{url_prefix: directory}` object.
+    pub fn open(resource_mounts_json: &str) -> Self {
+        let mounts: HashMap<String, PathBuf> =
+            serde_json::from_str(resource_mounts_json).expect("mounts are a JSON object");
+        Self {
+            view: runtime::Handle::open(mounts.into_iter().collect()),
+            open: Mutex::new(true),
+        }
+    }
+
+    pub fn handle(&self) -> runtime::Handle {
+        self.view
+    }
+
+    /// Cannot return before the page is gone.
+    pub fn close(&self) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::replace(&mut *open, false) {
+            runtime::close(self.view);
+        }
     }
 
     /// Return the first element matching `selector`, or `None` if nothing matches. `text`, when
@@ -207,14 +227,13 @@ impl Page {
         selector: &str,
         text: Option<&str>,
     ) -> Result<Option<Element>, EvalError> {
-        let handle = self.runtime().handle();
         let outcome = eval(
-            &handle,
+            &self.view,
             query_js(&find_js("document", selector, text)),
             Wait::None,
         )
         .await;
-        resolve_match(&handle, outcome)
+        resolve_match(&self.view, outcome)
     }
 
     /// Return every element matching `selector` (optionally filtered by `text`, see [`find`]).
@@ -223,35 +242,27 @@ impl Page {
         selector: &str,
         text: Option<&str>,
     ) -> Result<Vec<Element>, EvalError> {
-        let handle = self.runtime().handle();
         let outcome = eval(
-            &handle,
+            &self.view,
             query_js(&find_all_js("document", selector, text)),
             Wait::None,
         )
         .await;
-        resolve_matches(&handle, outcome)
+        resolve_matches(&self.view, outcome)
     }
 
-    /// Async because the blocking runtime method would panic inside a `tokio::test`.
+    /// Async because blocking on the reply would panic inside a `tokio::test`.
     pub async fn install_fetch_backend(&self, backend: Arc<dyn ops::FetchBackend + Send + Sync>) {
-        self.send_install_fetch_backend(backend)
+        self.view
+            .send_install_fetch_backend(backend)
             .await
             .expect("install channel dropped");
-    }
-
-    pub fn send_install_fetch_backend(
-        &self,
-        backend: Arc<dyn ops::FetchBackend + Send + Sync>,
-    ) -> oneshot::Receiver<()> {
-        self.runtime.handle().send_install_fetch_backend(backend)
     }
 
     /// Fetch and load the document at `url`, resolved against the current one. Cookies and
     /// history carry over; elements found before then stop working.
     pub async fn goto(&self, url: &str) -> Result<(), EvalError> {
-        self.runtime
-            .handle()
+        self.view
             .send_navigate(url)
             .await
             .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))?;
@@ -259,26 +270,33 @@ impl Page {
     }
 }
 
-/// Holds a cloned handle so it remains usable after its originating [`Page`] is dropped.
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Holds a copy of its page's [`runtime::Handle`], not the [`Page`] itself, so it never keeps
+/// the page open and stays usable, failing, after the page is closed or dropped.
 pub struct Element {
     handle: i64,
-    runtime: runtime::Handle,
+    view: runtime::Handle,
 }
 
 impl Element {
-    fn new(runtime: runtime::Handle, handle: i64) -> Self {
-        Self { handle, runtime }
+    fn new(view: runtime::Handle, handle: i64) -> Self {
+        Self { handle, view }
     }
 
     async fn read(&self, code: &str) -> EvalOutcome {
-        eval(&self.runtime, element_js(self.handle, code), Wait::None).await
+        eval(&self.view, element_js(self.handle, code), Wait::None).await
     }
 
     /// Generic escape-hatch eval, `this` bound to this element -- backs the Python facade's
     /// `Element.eval()`. Unlike [`read`](Self::read), waits for a returned promise, but not for
     /// the event loop to drain.
     pub async fn eval(&self, code: &str) -> EvalOutcome {
-        eval(&self.runtime, element_js(self.handle, code), Wait::Promise).await
+        eval(&self.view, element_js(self.handle, code), Wait::Promise).await
     }
 
     pub async fn text(&self) -> Result<String, EvalError> {
@@ -308,7 +326,7 @@ impl Element {
     /// been removed from the DOM).
     pub async fn parent(&self) -> Result<Option<Element>, EvalError> {
         let (handle, _tag) = decode::<MatchJs>(self.read(PARENT_JS).await?)?;
-        Ok(handle.map(|h| Element::new(self.runtime, h)))
+        Ok(handle.map(|h| Element::new(self.view, h)))
     }
 
     /// Like [`Page::find`], scoped to this element's descendants.
@@ -318,7 +336,7 @@ impl Element {
         text: Option<&str>,
     ) -> Result<Option<Element>, EvalError> {
         let outcome = self.read(&find_js("this", selector, text)).await;
-        resolve_match(&self.runtime, outcome)
+        resolve_match(&self.view, outcome)
     }
 
     /// Like [`Page::find_all`], scoped to this element's descendants.
@@ -328,7 +346,7 @@ impl Element {
         text: Option<&str>,
     ) -> Result<Vec<Element>, EvalError> {
         let outcome = self.read(&find_all_js("this", selector, text)).await;
-        resolve_matches(&self.runtime, outcome)
+        resolve_matches(&self.view, outcome)
     }
 
     /// Dispatch a DOM event and wait for the page to settle. `event_init` defaults to
@@ -343,7 +361,7 @@ impl Element {
             None => DEFAULT_EVENT_INIT_JS.to_string(),
         };
         let js = dispatch_js(self.handle, event, &event_init_js, "");
-        eval(&self.runtime, js, Wait::Settle).await?;
+        eval(&self.view, js, Wait::Settle).await?;
         Ok(())
     }
 
@@ -357,7 +375,7 @@ impl Element {
         let event_init_js = serde_json::json!({"bubbles": true}).to_string();
         let set_value_js = format!("el.value = {}", json_str(value));
         let js = dispatch_js(self.handle, "change", &event_init_js, &set_value_js);
-        eval(&self.runtime, js, Wait::Settle).await?;
+        eval(&self.view, js, Wait::Settle).await?;
         Ok(())
     }
 
@@ -365,7 +383,7 @@ impl Element {
     pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
         let set_value_js = format!("el.value = {}", json_str(value));
         let js = dispatch_js(self.handle, "input", DEFAULT_EVENT_INIT_JS, &set_value_js);
-        eval(&self.runtime, js, Wait::Settle).await?;
+        eval(&self.view, js, Wait::Settle).await?;
         Ok(())
     }
 
@@ -375,7 +393,7 @@ impl Element {
     /// there's no need for this core to split out its own `FormElement` to enforce that.
     pub async fn request_submit(&self) -> Result<(), EvalError> {
         eval(
-            &self.runtime,
+            &self.view,
             format!("__mini.submit({})", self.handle),
             Wait::Settle,
         )
@@ -386,14 +404,31 @@ impl Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Browser, eval};
+    use super::{Browser, Page, eval};
     use crate::runtime::Wait;
+
+    #[test]
+    fn opens_and_closes_concurrently() {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..3 {
+                        Page::open("{}").close();
+                    }
+                    // The last one closes via Drop instead.
+                    Page::open("{}");
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn find_locates_an_element_and_reads_it_back() {
         let page = Browser::new("{}", false).new_page();
-        page.runtime()
-            .handle()
+        page.handle()
             .send_eval(
                 r#"document.body.innerHTML = '<p id="a">hello <b>world</b></p>';"#.into(),
                 Wait::None,
@@ -414,8 +449,7 @@ mod tests {
     #[tokio::test]
     async fn find_with_text_filters_matches() {
         let page = Browser::new("{}", false).new_page();
-        page.runtime()
-            .handle()
+        page.handle()
             .send_eval(
                 "document.body.innerHTML = '<p>no</p><p>yes match</p>';".into(),
                 Wait::None,
@@ -436,8 +470,7 @@ mod tests {
     #[tokio::test]
     async fn parent_and_nested_find_walk_the_tree() {
         let page = Browser::new("{}", false).new_page();
-        page.runtime()
-            .handle()
+        page.handle()
             .send_eval(
                 r#"document.body.innerHTML = '<div id="outer"><span>child</span></div>';"#.into(),
                 Wait::None,
@@ -464,26 +497,24 @@ mod tests {
     #[tokio::test]
     async fn element_outlives_a_closed_page_without_panicking() {
         let page = Browser::new("{}", false).new_page();
-        page.runtime()
-            .handle()
+        page.handle()
             .send_eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap()
             .unwrap();
         let p = page.find("p", None).await.unwrap().unwrap();
-        page.runtime().close();
+        page.close();
 
         assert!(p.text().await.is_err());
     }
 
-    /// `Element` clones its own runtime handle rather than borrowing from `Page` (see the
+    /// `Element` copies its page's handle rather than borrowing from `Page` (see the
     /// struct's own doc comment), so dropping the `Page` outright -- not just closing it --
     /// must tear the element's later access down silently too.
     #[tokio::test]
     async fn element_outlives_a_dropped_page_without_panicking() {
         let page = Browser::new("{}", false).new_page();
-        page.runtime()
-            .handle()
+        page.handle()
             .send_eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap()
@@ -501,9 +532,8 @@ mod tests {
     #[tokio::test]
     async fn no_wait_does_not_drain_while_settle_does() {
         let page = Browser::new("{}", false).new_page();
-        let handle = page.runtime().handle();
-        page.runtime()
-            .handle()
+        let handle = page.handle();
+        page.handle()
             .send_eval(
                 "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
                 Wait::None,
