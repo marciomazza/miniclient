@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use _miniclient::browser::Page;
 use _miniclient::ops::{FetchBackend, FetchRequest, FetchResponse};
-use _miniclient::runtime::Runtime;
 use async_trait::async_trait;
 use regex::Regex;
 use serde::Deserialize;
@@ -224,7 +224,7 @@ impl HtmxFetchMock {
     }
 
     /// Binds the four `__mini_fm_*` globals `htmx_fetch_mock_bridge.js` expects.
-    pub fn install(&self, rt: &Runtime) {
+    pub fn install(&self, rt: &Page) {
         for (name, f) in [
             (
                 "__mini_fm_register",

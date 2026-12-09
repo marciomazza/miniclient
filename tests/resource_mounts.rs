@@ -6,7 +6,7 @@ mod common;
 
 use common::{EvalExt, load_scripts};
 
-use _miniclient::runtime::Runtime;
+use _miniclient::browser::Page;
 
 #[test]
 fn script_with_external_file_src_executed() {
@@ -17,7 +17,7 @@ fn script_with_external_file_src_executed() {
         r#"{{"http://localhost/ext/": {:?}}}"#,
         dir.to_str().unwrap()
     );
-    let rt = Runtime::new(&mounts);
+    let rt = Page::open(&mounts);
     load_scripts(&rt, &["http://localhost/ext/external-script.js"]);
     let ran = rt.eval::<bool>("window.__ran === 1");
     std::fs::remove_dir_all(&dir).ok();
@@ -25,7 +25,7 @@ fn script_with_external_file_src_executed() {
 }
 
 /// Writes `dir/name` with `contents`, mounted at `http://localhost/ext/`.
-fn runtime_with_mounted_file(name: &str, contents: &str) -> Runtime {
+fn runtime_with_mounted_file(name: &str, contents: &str) -> Page {
     let dir = std::env::temp_dir().join(format!(
         "miniclient-mount-{}-{}",
         std::process::id(),
@@ -37,10 +37,10 @@ fn runtime_with_mounted_file(name: &str, contents: &str) -> Runtime {
         r#"{{"http://localhost/ext/": {:?}}}"#,
         dir.to_str().unwrap()
     );
-    Runtime::new(&mounts)
+    Page::open(&mounts)
 }
 
-fn mounted_fetch_status(rt: &Runtime, path: &str) -> u16 {
+fn mounted_fetch_status(rt: &Page, path: &str) -> u16 {
     rt.eval_promise::<u16>(&format!(
         "fetch('http://localhost/ext/{path}').then(r => r.status)"
     ))
@@ -73,7 +73,7 @@ fn mounted_path_cannot_escape_via_encoded_parent_segment() {
 
 /// Mounts `prefix -> dir` for each pair, with `dir/file` written into the given dir. Any URL no
 /// mount serves goes to a backend that fails it.
-fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Runtime {
+fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Page {
     let root = std::env::temp_dir().join(format!("miniclient-mounts-{}", std::process::id()));
     let entries: Vec<String> = mounts
         .iter()
@@ -85,7 +85,7 @@ fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Runtime {
             format!("{prefix:?}: {:?}", dir.to_str().unwrap())
         })
         .collect();
-    let rt = Runtime::new(&format!("{{{}}}", entries.join(", ")));
+    let rt = Page::open(&format!("{{{}}}", entries.join(", ")));
     rt.handle()
         .send_install_fetch_backend(std::sync::Arc::new(
             common::fetch_mock::MockFetchBackend::new(),
@@ -95,7 +95,7 @@ fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Runtime {
     rt
 }
 
-fn fetch_status(rt: &Runtime, url: &str) -> u16 {
+fn fetch_status(rt: &Page, url: &str) -> u16 {
     rt.eval_promise::<u16>(&format!("fetch('{url}').then(r => r.status, () => 0)"))
 }
 

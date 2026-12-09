@@ -7,18 +7,18 @@
 pub mod fetch_mock;
 pub mod htmx_fetch_mock;
 
-pub use _miniclient::runtime::Runtime;
+pub use _miniclient::browser::Page;
 use _miniclient::runtime::{EvalError, EvalOutcome, Wait};
 
 /// No fetch backend: only resource mounts answer requests, but the blank page
 /// is loaded and scriptable from construction.
-pub fn runtime() -> Runtime {
-    Runtime::new("{}")
+pub fn runtime() -> Page {
+    Page::open("{}")
 }
 
 /// Runs the scripts at `srcs` in order, each finished before the next starts.
 #[allow(dead_code)]
-pub fn load_scripts(rt: &Runtime, srcs: &[&str]) {
+pub fn load_scripts(rt: &Page, srcs: &[&str]) {
     let srcs = serde_json::to_string(srcs).expect("URLs serialize");
     rt.run_promise(&format!(
         "(async () => {{
@@ -36,7 +36,7 @@ pub fn load_scripts(rt: &Runtime, srcs: &[&str]) {
 
 /// Lets tests write `rt.eval::<T>(src)` / `rt.eval_promise::<T>(src)`. Each snippet is wrapped in a
 /// block so its `let`/`const`/`class` bindings don't leak into the shared global scope — one
-/// `Runtime` can run many snippets that all declare the same names. The block's completion value
+/// `Page` can run many snippets that all declare the same names. The block's completion value
 /// is still returned, so keep the last line an expression.
 pub trait EvalExt {
     fn eval<T: serde::de::DeserializeOwned>(&self, src: &str) -> T;
@@ -53,7 +53,7 @@ pub trait EvalExt {
     fn try_eval_promise(&self, src: &str) -> EvalOutcome;
 }
 
-impl EvalExt for Runtime {
+impl EvalExt for Page {
     fn eval<T: serde::de::DeserializeOwned>(&self, src: &str) -> T {
         decode(eval_blocking(self, src, Wait::None))
     }
@@ -109,7 +109,7 @@ pub fn refusal(outcome: EvalOutcome) -> String {
     }
 }
 
-fn eval_blocking(rt: &Runtime, src: &str, wait: Wait) -> EvalOutcome {
+fn eval_blocking(rt: &Page, src: &str, wait: Wait) -> EvalOutcome {
     rt.handle()
         .send_eval(format!("{{ {src} }}"), wait)
         .blocking_recv()
@@ -140,7 +140,7 @@ pub fn decode_outcome<T: serde::de::DeserializeOwned>(outcome: EvalOutcome) -> T
     decode(outcome)
 }
 
-async fn aeval_outcome(rt: &Runtime, src: &str, wait: Wait) -> EvalOutcome {
+async fn aeval_outcome(rt: &Page, src: &str, wait: Wait) -> EvalOutcome {
     rt.handle()
         .send_eval(format!("{{ {src} }}"), wait)
         .await
@@ -150,11 +150,11 @@ async fn aeval_outcome(rt: &Runtime, src: &str, wait: Wait) -> EvalOutcome {
 /// Async counterparts of [`EvalExt`]'s methods, for use inside a `#[tokio::test]` where
 /// `blocking_recv` would panic (the isolate thread never gets to run while this task blocks the
 /// executor it's also driven by).
-pub async fn aeval_async<T: serde::de::DeserializeOwned>(rt: &Runtime, src: &str) -> T {
+pub async fn aeval_async<T: serde::de::DeserializeOwned>(rt: &Page, src: &str) -> T {
     decode(aeval_outcome(rt, src, Wait::Promise).await)
 }
 
-pub async fn arun_async(rt: &Runtime, src: &str) {
+pub async fn arun_async(rt: &Page, src: &str) {
     aeval_outcome(rt, src, Wait::Promise)
         .await
         .expect("eval succeeded");

@@ -14,7 +14,7 @@ use common::{aeval_async, arun_async};
 
 /// Reads back a value through a promise-resolving eval -- `common::EvalExt` can't be used
 /// here, its `blocking_recv` panics inside an async `tokio::test`.
-async fn eval_str(runtime: &_miniclient::runtime::Runtime, src: &str) -> String {
+async fn eval_str(runtime: &_miniclient::browser::Page, src: &str) -> String {
     let json = runtime
         .handle()
         .send_eval(format!("{{ {src} }}"), Wait::Promise)
@@ -34,7 +34,7 @@ async fn goto_navigates() {
 
     page.goto("http://localhost/next").await.unwrap();
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/next"
     );
     let a = page.find("#a", None).await.unwrap().expect("must find #a");
@@ -51,7 +51,7 @@ async fn goto_lands_on_the_redirect_target_url() {
 
     page.goto("http://localhost/login").await.unwrap();
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/dash"
     );
 }
@@ -80,7 +80,7 @@ async fn post_submit_lands_on_the_redirect_target_url() {
     // The history entry follows too, so back/forward and reload revisit the target.
     assert_eq!(
         eval_str(
-            &page.runtime(),
+            &page,
             "`${location.href} ${__mini.goingFrom().history.entries.at(-1).url}`"
         )
         .await,
@@ -133,7 +133,7 @@ async fn click_dispatches_an_event_and_fill_sets_the_value() {
     let input = page.find("#inp", None).await.unwrap().unwrap();
     input.fill("hi there").await.unwrap();
     assert_eq!(
-        eval_str(&page.runtime(), "document.querySelector('#inp').value").await,
+        eval_str(&page, "document.querySelector('#inp').value").await,
         "hi there"
     );
 }
@@ -192,7 +192,7 @@ async fn request_submit_performs_the_forms_native_navigation() {
     form.request_submit().await.unwrap();
 
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/submitted?x=1"
     );
     assert!(page.find("#done", None).await.unwrap().is_some());
@@ -271,7 +271,7 @@ async fn dialog_form_submit_closes_the_dialog_without_a_request() {
     let dialog = page.find("dialog", None).await.unwrap().unwrap();
     assert_eq!(
         eval_str(
-            &page.runtime(),
+            &page,
             "const d = document.querySelector('dialog'); `${d.open} ${d.returnValue}`"
         )
         .await,
@@ -295,7 +295,7 @@ async fn request_submit_multipart_sends_the_selected_file_bytes() {
     .await;
     // 0xff 0xfe is not valid UTF-8: a string round trip would mangle it.
     arun_async(
-        &page.runtime(),
+        &page,
         r#"const input = document.querySelector("input[type=file]");
            const file = new File([new Uint8Array([0x61, 0xff, 0xfe, 0x62])], "a.bin",
                                  { type: "application/x-test" });
@@ -338,7 +338,7 @@ async fn submit_form_with_file(form_attrs: &str, url: &str) -> MockFetchBackend 
     )
     .await;
     arun_async(
-        &page.runtime(),
+        &page,
         r#"const input = document.querySelector("input[type=file]");
            const dt = new DataTransfer();
            dt.items.add(new File(["x"], "a.txt"));
@@ -420,7 +420,7 @@ async fn goto_loads_head_and_body() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/page").await.unwrap();
-    assert_eq!(eval_str(&page.runtime(), "document.title").await, "T");
+    assert_eq!(eval_str(&page, "document.title").await, "T");
     let s = page.find("#s", None).await.unwrap().unwrap();
     assert_eq!(s.inner_html().await.unwrap(), "ok");
 }
@@ -464,21 +464,21 @@ async fn goto_navigates_across_domains() {
 
     page.goto("http://localhost/start").await.unwrap();
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/start"
     );
     assert_eq!(
-        eval_str(&page.runtime(), "document.baseURI").await,
+        eval_str(&page, "document.baseURI").await,
         "http://localhost/start"
     );
 
     page.goto("http://example.com/other").await.unwrap();
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://example.com/other"
     );
     assert_eq!(
-        eval_str(&page.runtime(), "document.baseURI").await,
+        eval_str(&page, "document.baseURI").await,
         "http://example.com/other"
     );
 }
@@ -496,10 +496,7 @@ async fn assert_goto_resolves(initial_url: Option<&str>, relative_url: &str, exp
         page.goto(initial_url).await.unwrap();
     }
     page.goto(relative_url).await.unwrap();
-    assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
-        expected_url
-    );
+    assert_eq!(eval_str(&page, "location.href").await, expected_url);
 }
 
 #[tokio::test]
@@ -545,18 +542,14 @@ async fn goto_isolates_globals_and_timers_across_navigations() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/a").await.unwrap();
-    let foo: i64 = aeval_async(&page.runtime(), "window.__foo").await;
+    let foo: i64 = aeval_async(&page, "window.__foo").await;
     assert_eq!(foo, 1);
 
     page.goto("http://localhost/b").await.unwrap();
-    assert_eq!(
-        eval_str(&page.runtime(), "typeof window.__foo").await,
-        "undefined"
-    );
+    assert_eq!(eval_str(&page, "typeof window.__foo").await, "undefined");
 
     // Give page A's pending timer a chance to fire; goto() must have cleared it.
-    page.runtime()
-        .handle()
+    page.handle()
         .send_eval(
             "new Promise(resolve => setTimeout(resolve, 50))".into(),
             Wait::Promise,
@@ -564,10 +557,7 @@ async fn goto_isolates_globals_and_timers_across_navigations() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        eval_str(&page.runtime(), "typeof window.__leaked").await,
-        "undefined"
-    );
+    assert_eq!(eval_str(&page, "typeof window.__leaked").await, "undefined");
 }
 
 /// `history.back()` and `forward()` reach the pages of earlier full navigations.
@@ -582,24 +572,15 @@ async fn history_back_and_forward_span_full_navigations() {
 
     page.goto("http://localhost/a").await.unwrap();
     page.goto("http://localhost/b").await.unwrap();
-    assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
-        "http://localhost/b"
-    );
-    let length: i64 = aeval_async(&page.runtime(), "history.length").await;
+    assert_eq!(eval_str(&page, "location.href").await, "http://localhost/b");
+    let length: i64 = aeval_async(&page, "history.length").await;
     assert!(length > 1);
 
-    arun_async(&page.runtime(), "history.back()").await;
-    assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
-        "http://localhost/a"
-    );
+    arun_async(&page, "history.back()").await;
+    assert_eq!(eval_str(&page, "location.href").await, "http://localhost/a");
 
-    arun_async(&page.runtime(), "history.forward()").await;
-    assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
-        "http://localhost/b"
-    );
+    arun_async(&page, "history.forward()").await;
+    assert_eq!(eval_str(&page, "location.href").await, "http://localhost/b");
 }
 
 /// `goto()`'s self-fetched document can itself carry a `type="module" src="...">` script,
@@ -622,7 +603,7 @@ async fn goto_executes_a_module_script_from_a_resource_mount() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/").await.unwrap();
-    let ran: i64 = aeval_async(&page.runtime(), "window.__ran").await;
+    let ran: i64 = aeval_async(&page, "window.__ran").await;
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(ran, 1);
 }
@@ -638,8 +619,7 @@ async fn goto_after_hash_change_does_not_hang() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/a").await.unwrap();
-    page.runtime()
-        .handle()
+    page.handle()
         .send_eval("location.hash = '#x'".into(), Wait::Promise)
         .await
         .expect("channel must not drop")
@@ -654,10 +634,7 @@ async fn goto_after_hash_change_does_not_hang() {
         .expect("goto() hung instead of settling")
         .expect("goto() must not error");
 
-    assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
-        "http://localhost/b"
-    );
+    assert_eq!(eval_str(&page, "location.href").await, "http://localhost/b");
 }
 
 /// A page nothing has navigated yet reuses its blank realm for the first `goto`; any later
@@ -669,19 +646,16 @@ async fn only_the_first_goto_keeps_the_realm() {
     mock.html("http://localhost/a", "<p id=\"a\">a</p>");
     mock.html("http://localhost/b", "<p id=\"b\">b</p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
-    arun_async(&page.runtime(), "globalThis.__marker = 1").await;
+    arun_async(&page, "globalThis.__marker = 1").await;
 
     page.goto("http://localhost/a").await.unwrap();
-    assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
-        "http://localhost/a"
-    );
-    let kept: i64 = aeval_async(&page.runtime(), "globalThis.__marker").await;
+    assert_eq!(eval_str(&page, "location.href").await, "http://localhost/a");
+    let kept: i64 = aeval_async(&page, "globalThis.__marker").await;
     assert_eq!(kept, 1);
     assert!(page.find("#a", None).await.unwrap().is_some());
 
     page.goto("http://localhost/b").await.unwrap();
-    let gone = eval_str(&page.runtime(), "typeof globalThis.__marker").await;
+    let gone = eval_str(&page, "typeof globalThis.__marker").await;
     assert_eq!(gone, "undefined");
     assert!(page.find("#b", None).await.unwrap().is_some());
 }
@@ -695,7 +669,7 @@ async fn first_goto_replaces_the_blank_history_entry() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/a").await.unwrap();
-    let length: i64 = aeval_async(&page.runtime(), "history.length").await;
+    let length: i64 = aeval_async(&page, "history.length").await;
     assert_eq!(length, 1);
 }
 
@@ -708,7 +682,7 @@ async fn first_goto_raises_and_commits_an_error_document_when_the_fetch_fails() 
 
     page.goto("http://localhost/boom").await.unwrap_err();
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/boom"
     );
     assert!(
@@ -726,13 +700,10 @@ async fn cookie_set_before_the_first_goto_survives_it() {
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/a", "<p>a</p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
-    arun_async(&page.runtime(), "document.cookie = 'sid=abc'").await;
+    arun_async(&page, "document.cookie = 'sid=abc'").await;
 
     page.goto("http://localhost/a").await.unwrap();
-    assert_eq!(
-        eval_str(&page.runtime(), "document.cookie").await,
-        "sid=abc"
-    );
+    assert_eq!(eval_str(&page, "document.cookie").await, "sid=abc");
 }
 
 /// Every `goto` after the first swaps in the `Browser`'s prebooted runtime: cookies and history
@@ -751,25 +722,22 @@ async fn goto_swaps_in_a_prebooted_runtime_carrying_state_over() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/dir/a").await.unwrap();
-    arun_async(&page.runtime(), "document.cookie = 'sid=abc; path=/'").await;
+    arun_async(&page, "document.cookie = 'sid=abc; path=/'").await;
     let p = page.find("p", None).await.unwrap().expect("must find <p>");
     page.goto("b").await.unwrap();
     assert!(p.text().await.is_err());
     page.goto("c").await.unwrap();
 
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/dir/c"
     );
-    assert_eq!(
-        eval_str(&page.runtime(), "document.cookie").await,
-        "sid=abc"
-    );
-    let length: i64 = aeval_async(&page.runtime(), "history.length").await;
+    assert_eq!(eval_str(&page, "document.cookie").await, "sid=abc");
+    let length: i64 = aeval_async(&page, "history.length").await;
     assert_eq!(length, 3);
-    arun_async(&page.runtime(), "history.back()").await;
+    arun_async(&page, "history.back()").await;
     assert_eq!(
-        eval_str(&page.runtime(), "location.href").await,
+        eval_str(&page, "location.href").await,
         "http://localhost/dir/b"
     );
 }
@@ -785,10 +753,7 @@ async fn goto_commits_the_body_of_a_non_2xx_response() {
 
     page.goto("http://localhost/next").await.unwrap();
 
-    assert_eq!(
-        eval_str(&page.runtime(), "document.body.textContent").await,
-        "moved"
-    );
+    assert_eq!(eval_str(&page, "document.body.textContent").await, "moved");
     assert!(
         page.find("[data-mini-navigation-error]", None)
             .await
@@ -807,12 +772,12 @@ async fn goto_carries_history_state_over() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/a").await.unwrap();
-    arun_async(&page.runtime(), "history.pushState({n: 1}, '', '/next')").await;
+    arun_async(&page, "history.pushState({n: 1}, '', '/next')").await;
     page.goto("http://localhost/b").await.unwrap();
 
-    let length: i64 = aeval_async(&page.runtime(), "history.length").await;
+    let length: i64 = aeval_async(&page, "history.length").await;
     assert_eq!(length, 3);
-    arun_async(&page.runtime(), "history.back()").await;
-    let n: i64 = aeval_async(&page.runtime(), "history.state.n").await;
+    arun_async(&page, "history.back()").await;
+    let n: i64 = aeval_async(&page, "history.state.n").await;
     assert_eq!(n, 1);
 }
