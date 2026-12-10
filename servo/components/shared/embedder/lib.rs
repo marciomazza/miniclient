@@ -1200,6 +1200,8 @@ pub struct UrlRequest {
         serialize_with = "hyper_serde::serialize"
     )]
     pub headers: HeaderMap,
+    /// Whether the load replaces the current session history entry instead of pushing one.
+    pub replace: bool,
 }
 
 impl UrlRequest {
@@ -1207,12 +1209,20 @@ impl UrlRequest {
         UrlRequest {
             url: url.into(),
             headers: HeaderMap::new(),
+            replace: false,
         }
     }
 
     /// Set headers that will be added to the Headers
     pub fn headers(mut self, headers: HeaderMap) -> Self {
         self.headers = headers;
+        self
+    }
+
+    /// Replace the current session history entry, like `location.replace()`, instead of
+    /// pushing a new one.
+    pub fn replace(mut self) -> Self {
+        self.replace = true;
         self
     }
 }
