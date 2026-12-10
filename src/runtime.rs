@@ -74,7 +74,7 @@ type ViewId = u64;
 
 enum Command {
     Open {
-        mounts: Vec<(String, PathBuf)>,
+        mounts: HashMap<String, PathBuf>,
         reply: std::sync::mpsc::Sender<Handle>,
     },
     Eval {
@@ -355,7 +355,7 @@ fn json(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
 
-async fn open_view(mounts: Vec<(String, PathBuf)>) -> ViewId {
+async fn open_view(mounts: HashMap<String, PathBuf>) -> ViewId {
     let engine = engine();
     let delegate = Rc::new_cyclic(|me| Delegate {
         me: me.clone(),
@@ -536,7 +536,7 @@ impl View {
 struct Delegate {
     /// Itself, for the fetch tasks that outlive a `load_web_resource` call.
     me: Weak<Delegate>,
-    mounts: Vec<(String, PathBuf)>,
+    mounts: HashMap<String, PathBuf>,
     backend: RefCell<Option<Backend>>,
     rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
     boot_load_pending: Cell<bool>,
@@ -754,7 +754,7 @@ fn request_headers(headers: &HeaderMap) -> HashMap<String, String> {
 }
 
 /// The file a resource mount serves for `url`, or `None` when no mount covers it. A mount covers whole path segments, and the most specific one wins.
-fn mounted(mounts: &[(String, PathBuf)], url: &Url) -> Option<Reply<'static>> {
+fn mounted(mounts: &HashMap<String, PathBuf>, url: &Url) -> Option<Reply<'static>> {
     let target = format!("{}{}", url.origin().ascii_serialization(), url.path());
     let (prefix, dir) = mounts
         .iter()
@@ -800,7 +800,7 @@ pub(crate) struct Handle {
 
 /// Starts opening a `WebView` at [`BLANK_URL`]; its handle arrives once it has booted. Nothing
 /// closes it on drop: that is the job of whoever owns the page, see [`close`].
-pub(crate) fn open(mounts: Vec<(String, PathBuf)>) -> std::sync::mpsc::Receiver<Handle> {
+pub(crate) fn open(mounts: HashMap<String, PathBuf>) -> std::sync::mpsc::Receiver<Handle> {
     let (reply, rx) = std::sync::mpsc::channel();
     send(Command::Open { mounts, reply });
     rx
@@ -879,13 +879,15 @@ pub(crate) fn close(view: Handle) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::{Wait, close, open};
 
     // htmx's own 60s per-request timeout is cleared the instant the response arrives; a
     // cleared timer must not keep a settle waiting.
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
-        let rt = open(Vec::new()).recv().unwrap();
+        let rt = open(HashMap::new()).recv().unwrap();
         rt.send_eval(
             "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
             Wait::None,
@@ -905,7 +907,7 @@ mod tests {
 
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
-        let rt = open(Vec::new()).recv().unwrap();
+        let rt = open(HashMap::new()).recv().unwrap();
         rt.send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
             .blocking_recv()
             .expect("channel must not drop")

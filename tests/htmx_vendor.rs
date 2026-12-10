@@ -1,5 +1,7 @@
 mod common;
 
+use std::collections::HashMap;
+
 use std::path::Path;
 
 use common::htmx_fetch_mock::HtmxFetchMock;
@@ -117,11 +119,11 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
         .expect("vendor htmx filenames are valid UTF-8")
         .to_string();
 
-    let mounts = format!(
-        r#"{{"http://localhost/vendor/": {VENDOR_HTMX_SRC:?},
-            "http://localhost/test/": {HTMX_TEST_ROOT:?}}}"#
-    );
-    let rt = Browser::new(&mounts, false).new_page();
+    let mounts = HashMap::from([
+        ("http://localhost/vendor/".into(), VENDOR_HTMX_SRC.into()),
+        ("http://localhost/test/".into(), HTMX_TEST_ROOT.into()),
+    ]);
+    let rt = Browser::new(mounts, false).new_page();
     let mock = HtmxFetchMock::new();
     common::block_on(rt.install_fetch_backend(std::sync::Arc::new(mock.clone())));
 

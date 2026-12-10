@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use common::{EvalExt, load_scripts};
 
 use _miniclient::browser::{Browser, Page};
@@ -13,11 +15,11 @@ fn script_with_external_file_src_executed() {
     let dir = std::env::temp_dir().join(format!("miniclient-ext-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("external-script.js"), b"window.__ran = 1;").unwrap();
-    let mounts = format!(
-        r#"{{"http://localhost/ext/": {:?}}}"#,
-        dir.to_str().unwrap()
-    );
-    let rt = Browser::new(&mounts, false).new_page();
+    let rt = Browser::new(
+        HashMap::from([("http://localhost/ext/".into(), dir.clone())]),
+        false,
+    )
+    .new_page();
     load_scripts(&rt, &["http://localhost/ext/external-script.js"]);
     let ran = rt.eval_as::<bool>("window.__ran === 1");
     std::fs::remove_dir_all(&dir).ok();
@@ -33,11 +35,11 @@ fn runtime_with_mounted_file(name: &str, contents: &str) -> Page {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), contents.as_bytes()).unwrap();
-    let mounts = format!(
-        r#"{{"http://localhost/ext/": {:?}}}"#,
-        dir.to_str().unwrap()
-    );
-    Browser::new(&mounts, false).new_page()
+    Browser::new(
+        HashMap::from([("http://localhost/ext/".into(), dir)]),
+        false,
+    )
+    .new_page()
 }
 
 fn mounted_fetch_status(rt: &Page, path: &str) -> u16 {
@@ -75,17 +77,17 @@ fn mounted_path_cannot_escape_via_encoded_parent_segment() {
 /// mount serves goes to a backend that fails it.
 fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Page {
     let root = std::env::temp_dir().join(format!("miniclient-mounts-{}", std::process::id()));
-    let entries: Vec<String> = mounts
+    let entries = mounts
         .iter()
         .map(|(prefix, dir, file)| {
             let dir = root.join(dir);
             let path = dir.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"1;").unwrap();
-            format!("{prefix:?}: {:?}", dir.to_str().unwrap())
+            (prefix.to_string(), dir)
         })
         .collect();
-    let rt = Browser::new(&format!("{{{}}}", entries.join(", ")), false).new_page();
+    let rt = Browser::new(entries, false).new_page();
     common::block_on(rt.install_fetch_backend(std::sync::Arc::new(
         common::fetch_mock::MockFetchBackend::new(),
     )));

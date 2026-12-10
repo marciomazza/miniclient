@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use std::sync::Arc;
 
 use _miniclient::browser::Browser;
@@ -25,7 +27,7 @@ async fn eval_str(runtime: &_miniclient::browser::Page, src: &str) -> String {
 
 #[tokio::test]
 async fn goto_navigates() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/next", "<p id=\"a\">hello</p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -41,7 +43,7 @@ async fn goto_navigates() {
 
 #[tokio::test]
 async fn goto_lands_on_the_redirect_target_url() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.redirect("http://localhost/login", "http://localhost/dash");
     mock.text("http://localhost/dash", "dashboard");
@@ -56,7 +58,7 @@ async fn goto_lands_on_the_redirect_target_url() {
 
 #[tokio::test]
 async fn post_submit_lands_on_the_redirect_target_url() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.reply(
         "http://localhost/save",
@@ -90,7 +92,7 @@ async fn post_submit_lands_on_the_redirect_target_url() {
 /// doesn't: the error document is its outcome.
 #[tokio::test]
 async fn failed_submit_navigation_commits_an_error_document() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     // No route for /save -- the mock answers it with a connection-style error.
     let mock = MockFetchBackend::new();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -113,7 +115,7 @@ async fn failed_submit_navigation_commits_an_error_document() {
 
 #[tokio::test]
 async fn click_dispatches_an_event_and_fill_sets_the_value() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
     open(
@@ -138,7 +140,7 @@ async fn click_dispatches_an_event_and_fill_sets_the_value() {
 
 #[tokio::test]
 async fn trigger_dispatches_an_arbitrary_event_with_the_given_init() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
     open(
@@ -173,7 +175,7 @@ async fn trigger_dispatches_an_arbitrary_event_with_the_given_init() {
 
 #[tokio::test]
 async fn request_submit_performs_the_forms_native_navigation() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/submitted?x=1", "<p id=\"done\">ok</p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -198,7 +200,7 @@ async fn request_submit_performs_the_forms_native_navigation() {
 
 #[tokio::test]
 async fn request_submit_post_sends_the_forms_encoded_body() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/action", "<body><p>done</p></body>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -227,7 +229,7 @@ async fn request_submit_post_sends_the_forms_encoded_body() {
 
 #[tokio::test]
 async fn submit_uses_the_submitters_form_overrides() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.text("http://localhost/delete", "deleted");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -252,7 +254,7 @@ async fn submit_uses_the_submitters_form_overrides() {
 
 #[tokio::test]
 async fn dialog_form_submit_closes_the_dialog_without_a_request() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
     open(
@@ -280,7 +282,7 @@ async fn dialog_form_submit_closes_the_dialog_without_a_request() {
 
 #[tokio::test]
 async fn request_submit_multipart_sends_the_selected_file_bytes() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/upload", "<body><p>done</p></body>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -325,7 +327,7 @@ async fn request_submit_multipart_sends_the_selected_file_bytes() {
 
 /// Loads a form with a selected file `a.txt`, submits it and returns the mocked backend.
 async fn submit_form_with_file(form_attrs: &str, url: &str) -> MockFetchBackend {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.text(url, "<body><p>done</p></body>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -383,7 +385,7 @@ async fn request_submit_text_plain_sends_the_selected_filename() {
 /// `fetch()`-driven handler.
 #[tokio::test]
 async fn click_awaits_a_plain_fetch_settle() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.text("http://localhost/data", "done");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -409,7 +411,7 @@ async fn click_awaits_a_plain_fetch_settle() {
 
 #[tokio::test]
 async fn goto_loads_head_and_body() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html(
         "http://localhost/page",
@@ -427,7 +429,7 @@ async fn goto_loads_head_and_body() {
 /// old document is already gone: the page is left on an error-state document.
 #[tokio::test]
 async fn goto_raises_and_commits_an_error_document_on_failed_navigation() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     // No route registered for /unreachable -- the mock answers every unregistered URL with an
     // error, same effect as a real connection failure.
@@ -448,7 +450,7 @@ async fn goto_raises_and_commits_an_error_document_on_failed_navigation() {
 
 #[tokio::test]
 async fn goto_navigates_across_domains() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html(
         "http://localhost/start",
@@ -482,7 +484,7 @@ async fn goto_navigates_across_domains() {
 }
 
 async fn assert_goto_resolves(initial_url: Option<&str>, relative_url: &str, expected_url: &str) {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     if let Some(initial_url) = initial_url {
         mock.text(initial_url, "<html><body><p>start</p></body></html>");
@@ -527,7 +529,7 @@ async fn goto_resolves_root_relative_with_no_prior_navigation() {
 /// rather than being reset in place.
 #[tokio::test]
 async fn goto_isolates_globals_and_timers_across_navigations() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html(
         "http://localhost/a",
@@ -559,7 +561,7 @@ async fn goto_isolates_globals_and_timers_across_navigations() {
 /// `history.back()` and `forward()` reach the pages of earlier full navigations.
 #[tokio::test]
 async fn history_back_and_forward_span_full_navigations() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     // history.back()/forward() may re-fetch each URL, so the same route must answer again.
     mock.html("http://localhost/a", "<html><body><p>a</p></body></html>");
@@ -586,11 +588,11 @@ async fn goto_executes_a_module_script_from_a_resource_mount() {
     let dir = std::env::temp_dir().join(format!("miniclient-goto-module-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("entry.js"), b"window.__ran = 1;").unwrap();
-    let mounts = format!(
-        r#"{{"http://localhost/ext/": {:?}}}"#,
-        dir.to_str().unwrap()
-    );
-    let page = Browser::new(&mounts, false).new_page();
+    let page = Browser::new(
+        HashMap::from([("http://localhost/ext/".into(), dir.clone())]),
+        false,
+    )
+    .new_page();
     let mock = MockFetchBackend::new();
     mock.html(
         "http://localhost/",
@@ -608,7 +610,7 @@ async fn goto_executes_a_module_script_from_a_resource_mount() {
 /// leave the native settle-wait stuck waiting on it.
 #[tokio::test]
 async fn goto_after_hash_change_does_not_hang() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/a", "<p>/a</p>");
     mock.html("http://localhost/b", "<p>/b</p>");
@@ -635,7 +637,7 @@ async fn goto_after_hash_change_does_not_hang() {
 /// navigation boots a fresh isolate, so the marker survives exactly one `goto`.
 #[tokio::test]
 async fn only_the_first_goto_keeps_the_realm() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/a", "<p id=\"a\">a</p>");
     mock.html("http://localhost/b", "<p id=\"b\">b</p>");
@@ -657,7 +659,7 @@ async fn only_the_first_goto_keeps_the_realm() {
 /// The first navigation replaces the blank entry, like a browser's initial document.
 #[tokio::test]
 async fn first_goto_replaces_the_blank_history_entry() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/a", "<p>a</p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -669,7 +671,7 @@ async fn first_goto_replaces_the_blank_history_entry() {
 
 #[tokio::test]
 async fn first_goto_raises_and_commits_an_error_document_when_the_fetch_fails() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     // No route for /boom -- the mock answers it with a connection-style error.
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -690,7 +692,7 @@ async fn first_goto_raises_and_commits_an_error_document_when_the_fetch_fails() 
 /// A cookie seeded through `eval` before the first `goto` reaches that document's fetches.
 #[tokio::test]
 async fn cookie_set_before_the_first_goto_survives_it() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/a", "<p>a</p>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -705,7 +707,7 @@ async fn cookie_set_before_the_first_goto_survives_it() {
 /// the swap stop working.
 #[tokio::test]
 async fn goto_swaps_in_a_prebooted_runtime_carrying_state_over() {
-    let page = Browser::new("{}", true).new_page();
+    let page = Browser::new(HashMap::new(), true).new_page();
     let mock = MockFetchBackend::new();
     for path in ["a", "b", "c"] {
         mock.text(
@@ -740,7 +742,7 @@ async fn goto_swaps_in_a_prebooted_runtime_carrying_state_over() {
 /// does -- only a failed fetch gets the error document.
 #[tokio::test]
 async fn goto_commits_the_body_of_a_non_2xx_response() {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.reply("http://localhost/next", 301, &[], b"<body>moved</body>");
     page.install_fetch_backend(Arc::new(mock.clone())).await;
@@ -759,7 +761,7 @@ async fn goto_commits_the_body_of_a_non_2xx_response() {
 /// `history.state` of an entry pushed before a later `goto` is still readable after it.
 #[tokio::test]
 async fn goto_carries_history_state_over() {
-    let page = Browser::new("{}", true).new_page();
+    let page = Browser::new(HashMap::new(), true).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/a", "<p>a</p>");
     mock.html("http://localhost/b", "<p>b</p>");
