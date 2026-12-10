@@ -159,5 +159,5 @@ fn a_marshaling_throw_keeps_its_name_and_stack() {
         js_error(rt.try_eval("({get a() { throw new RangeError('from a getter') }})"));
     assert_eq!(name, "RangeError");
     assert_eq!(message, "from a getter");
-    assert!(stack.contains("<eval>"), "stack was {stack:?}");
+    assert!(stack.contains("get a"), "stack was {stack:?}");
 }
