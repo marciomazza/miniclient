@@ -100,6 +100,12 @@ impl Browser {
         let page = self.0.new_page(&url).await;
         Python::attach(|py| page.map(Page).map_err(|e| to_pyerr(py, e)))
     }
+
+    /// Close every page this opened. Detaches from the interpreter for the same reason as
+    /// `Page.close`.
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| self.0.close());
+    }
 }
 
 /// Thin pyo3 wrapper around [`browser::Page`], delegating every ergonomic method straight to

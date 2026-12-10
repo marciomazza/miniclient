@@ -56,3 +56,11 @@ async def test_page_async_context_manager(
         assert result.inner_html == "<b>hi</b>"
     with pytest.raises(RuntimeError, match="closed"):
         b.find("button")
+
+
+async def test_closing_the_browser_closes_its_pages(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(url="http://localhost/", html="<p>hi</p>")
+    async with AsyncBrowser() as browser:
+        page = await browser.new_page("http://localhost/")
+    with pytest.raises(RuntimeError, match="closed"):
+        page.find("p")
