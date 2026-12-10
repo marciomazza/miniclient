@@ -4,22 +4,98 @@ This package links the following crates, which are licensed under the Mozilla
 Public License 2.0. Their source is available at the addresses below.
 
 - `app_units` 0.7.8 — <https://crates.io/crates/app_units/0.7.8>, source: https://github.com/servo/app_units
-- `cooked-waker` 5.0.0 — <https://crates.io/crates/cooked-waker/5.0.0>, source: https://github.com/Lucretiel/cooked-waker
-- `cssparser-macros` 0.6.1 — <https://crates.io/crates/cssparser-macros/0.6.1>, source: https://github.com/servo/rust-cssparser
+- `cbindgen` 0.29.4 — <https://crates.io/crates/cbindgen/0.29.4>, source: https://github.com/mozilla/cbindgen
 - `cssparser-macros` 0.7.1 — <https://crates.io/crates/cssparser-macros/0.7.1>, source: https://github.com/servo/rust-cssparser
-- `cssparser` 0.36.0 — <https://crates.io/crates/cssparser/0.36.0>, source: https://github.com/servo/rust-cssparser
 - `cssparser` 0.38.0 — <https://crates.io/crates/cssparser/0.38.0>, source: https://github.com/servo/rust-cssparser
 - `dtoa-short` 0.3.5 — <https://crates.io/crates/dtoa-short/0.3.5>, source: https://github.com/upsuper/dtoa-short
-- `selectors` 0.41.0 — <https://crates.io/crates/selectors/0.41.0>, source: https://github.com/servo/stylo
-- `stylo_atoms` 0.22.0 — <https://crates.io/crates/stylo_atoms/0.22.0>, source: https://github.com/servo/stylo
-- `stylo_derive` 0.22.0 — <https://crates.io/crates/stylo_derive/0.22.0>, source: https://github.com/servo/stylo
-- `stylo_dom` 0.22.0 — <https://crates.io/crates/stylo_dom/0.22.0>, source: https://github.com/servo/stylo
-- `stylo_static_prefs` 0.22.0 — <https://crates.io/crates/stylo_static_prefs/0.22.0>, source: https://github.com/servo/stylo
-- `stylo_traits` 0.22.0 — <https://crates.io/crates/stylo_traits/0.22.0>, source: https://github.com/servo/stylo
-- `stylo` 0.22.0 — <https://crates.io/crates/stylo/0.22.0>, source: https://github.com/servo/stylo
-- `to_shmem_derive` 0.2.0 — <https://crates.io/crates/to_shmem_derive/0.2.0>, source: https://github.com/servo/stylo
-- `to_shmem` 0.6.0 — <https://crates.io/crates/to_shmem/0.6.0>, source: https://github.com/servo/stylo
+- `dwrote` 0.11.5 — <https://crates.io/crates/dwrote/0.11.5>, source: https://github.com/servo/dwrote-rs
+- `mozjs_collator_glue` 153.8.0 — <https://crates.io/crates/mozjs_collator_glue/153.8.0>, source: https://github.com/servo/mozjs
+- `mozjs_locale_glue` 153.8.0 — <https://crates.io/crates/mozjs_locale_glue/153.8.0>, source: https://github.com/servo/mozjs
+- `mozjs_normalizer_glue` 153.8.0 — <https://crates.io/crates/mozjs_normalizer_glue/153.8.0>, source: https://github.com/servo/mozjs
+- `mozjs_properties_glue` 153.8.0 — <https://crates.io/crates/mozjs_properties_glue/153.8.0>, source: https://github.com/servo/mozjs
+- `mozjs_sys` 153.8.0-0 — <https://crates.io/crates/mozjs_sys/153.8.0-0>, source: https://github.com/servo/mozjs/
+- `mozjs_unicode_bidi_ffi` 153.8.0 — <https://crates.io/crates/mozjs_unicode_bidi_ffi/153.8.0>, source: https://github.com/servo/mozjs
+- `mozjs` 0.28.0 — <https://crates.io/crates/mozjs/0.28.0>, source: https://github.com/servo/mozjs/
+- `plane-split` 0.18.0 — <https://crates.io/crates/plane-split/0.18.0>, source: https://github.com/servo/plane-split
+- `selectors` 0.43.0 — <https://crates.io/crates/selectors/0.43.0>, source: https://github.com/servo/stylo
+- `stylo_atoms` 0.25.0 — <https://crates.io/crates/stylo_atoms/0.25.0>, source: https://github.com/servo/stylo
+- `stylo_derive` 0.25.0 — <https://crates.io/crates/stylo_derive/0.25.0>, source: https://github.com/servo/stylo
+- `stylo_dom` 0.25.0 — <https://crates.io/crates/stylo_dom/0.25.0>, source: https://github.com/servo/stylo
+- `stylo_static_prefs` 0.25.0 — <https://crates.io/crates/stylo_static_prefs/0.25.0>, source: https://github.com/servo/stylo
+- `stylo_traits` 0.25.0 — <https://crates.io/crates/stylo_traits/0.25.0>, source: https://github.com/servo/stylo
+- `stylo` 0.25.0 — <https://crates.io/crates/stylo/0.25.0>, source: https://github.com/servo/stylo
+- `swapper` 0.1.0 — <https://crates.io/crates/swapper/0.1.0>, source: https://github.com/asajeffrey/swapper
+- `to_shmem_derive` 0.3.0 — <https://crates.io/crates/to_shmem_derive/0.3.0>, source: https://github.com/servo/stylo
+- `to_shmem` 0.8.0 — <https://crates.io/crates/to_shmem/0.8.0>, source: https://github.com/servo/stylo
+- `tracy-rs` 0.1.2 — <https://crates.io/crates/tracy-rs/0.1.2>, source: not declared
 - `uluru` 3.1.0 — <https://crates.io/crates/uluru/3.1.0>, source: https://github.com/servo/uluru
+- `webdriver` 0.54.0 — <https://crates.io/crates/webdriver/0.54.0>, source: https://hg.mozilla.org/mozilla-central/file/tip/testing/webdriver
+- `webrender_api` 0.70.0 — <https://crates.io/crates/webrender_api/0.70.0>, source: https://github.com/servo/webrender
+- `webrender_build` 0.70.0 — <https://crates.io/crates/webrender_build/0.70.0>, source: https://github.com/servo/webrender
+- `webrender` 0.70.1 — <https://crates.io/crates/webrender/0.70.1>, source: https://github.com/servo/webrender
+- `wr_glyph_rasterizer` 0.70.1 — <https://crates.io/crates/wr_glyph_rasterizer/0.70.1>, source: not declared
+- `zeitstempel` 0.2.2 — <https://crates.io/crates/zeitstempel/0.2.2>, source: https://github.com/badboy/zeitstempel
+
+## Servo
+
+The crates below come from Servo at <https://github.com/servo/servo/tree/73ddfed28c42e47a67de7e116ea3dbda8cb508d4>,
+with the files under
+<https://github.com/marciomazza/miniclient/tree/v0.3.2-dev/servo/components>
+replacing the upstream ones.
+
+- `servo-allocator` 0.9.0
+- `servo-background-hang-monitor-api` 0.9.0
+- `servo-background-hang-monitor` 0.9.0
+- `servo-base` 0.9.0
+- `servo-canvas-traits` 0.9.0
+- `servo-canvas` 0.9.0
+- `servo-config-macro` 0.9.0
+- `servo-config` 0.9.0
+- `servo-constellation-traits` 0.9.0
+- `servo-constellation` 0.9.0
+- `servo-default-resources` 0.9.0
+- `servo-deny-public-fields` 0.9.0
+- `servo-dom-struct` 0.9.0
+- `servo-embedder-traits` 0.9.0
+- `servo-fonts-traits` 0.9.0
+- `servo-fonts` 0.9.0
+- `servo-geometry` 0.9.0
+- `servo-jstraceable-derive` 0.9.0
+- `servo-layout-api` 0.9.0
+- `servo-layout` 0.9.0
+- `servo-media-audio` 0.9.0
+- `servo-media-derive` 0.9.0
+- `servo-media-dummy` 0.9.0
+- `servo-media-ohos` 0.9.0
+- `servo-media-player` 0.9.0
+- `servo-media-streams` 0.9.0
+- `servo-media-thread` 0.9.0
+- `servo-media-traits` 0.9.0
+- `servo-media-webrtc` 0.9.0
+- `servo-media` 0.9.0
+- `servo-metrics` 0.9.0
+- `servo-net-traits` 0.9.0
+- `servo-net` 0.9.0
+- `servo-paint-api` 0.9.0
+- `servo-paint` 0.9.0
+- `servo-pixels` 0.9.0
+- `servo-profile-traits` 0.9.0
+- `servo-profile` 0.9.0
+- `servo-script-bindings` 0.9.0
+- `servo-script-traits` 0.9.0
+- `servo-script-webcrypto` 0.9.0
+- `servo-script` 0.9.0
+- `servo-speech-traits` 0.9.0
+- `servo-storage-traits` 0.9.0
+- `servo-storage` 0.9.0
+- `servo-timers` 0.9.0
+- `servo-tracing` 0.9.0
+- `servo-url` 0.9.0
+- `servo-wakelock` 0.9.0
+- `servo-webvtt` 0.9.0
+- `servo-webxr-api` 0.9.0
+- `servo-xpath` 0.9.0
+- `servo` 0.9.0
 
 ## Mozilla Public License 2.0
 
