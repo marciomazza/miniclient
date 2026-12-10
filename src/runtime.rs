@@ -909,7 +909,33 @@ pub(crate) fn close(view: Handle) {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{Wait, close, open};
+    use super::{EvalError, Handle, Wait, close, open};
+
+    #[test]
+    fn a_view_whose_first_load_fails_is_closed() {
+        let url = url::Url::parse("http://localhost/missing").unwrap();
+        // Without a backend or mounts, the first document cannot load.
+        assert!(
+            open(HashMap::new(), None, Some(url))
+                .blocking_recv()
+                .unwrap()
+                .is_err()
+        );
+        // Views are numbered in opening order, so the failed one is just before the next.
+        let next = open(HashMap::new(), None, None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        let failed = Handle {
+            view: next.view - 1,
+        };
+        let outcome = failed
+            .send_eval("1".into(), Wait::None)
+            .blocking_recv()
+            .unwrap();
+        assert!(matches!(outcome, Err(EvalError::Other(m)) if m.contains("closed")));
+        close(next);
+    }
 
     // htmx's own 60s per-request timeout is cleared the instant the response arrives; a
     // cleared timer must not keep a settle waiting.
