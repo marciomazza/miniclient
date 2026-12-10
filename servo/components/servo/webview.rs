@@ -546,7 +546,7 @@ impl WebView {
     /// Load a [`UrlRequest`] with custom headers into this [`WebView`].
     ///
     /// This pushes a new entry onto the navigation history, so the user can navigate
-    /// back to the previous page.
+    /// back to the previous page, unless the request asks to replace the current one.
     pub fn load_request(&self, url_request: UrlRequest) {
         self.servo()
             .constellation_proxy()

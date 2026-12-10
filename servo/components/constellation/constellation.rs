@@ -1397,6 +1397,11 @@ where
             // If there is already a pending page (self.pending_changes), it will not be overridden;
             // However, if the id is not encompassed by another change, it will be.
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
+                let history_handling = if url_request.replace {
+                    NavigationHistoryBehavior::Replace
+                } else {
+                    NavigationHistoryBehavior::Push
+                };
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
 
                 if !url_request.headers.is_empty() {
@@ -1416,7 +1421,7 @@ where
                     webview_id,
                     pipeline_id,
                     load_data,
-                    NavigationHistoryBehavior::Push,
+                    history_handling,
                     TargetSnapshotParams::default(),
                 );
             },
