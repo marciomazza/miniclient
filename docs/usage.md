@@ -21,6 +21,7 @@ browser = Browser()
 page = browser.new_page("http://localhost/")
 ...
 page.close()
+browser.close()
 ```
 
 `Page` can also be used as a context manager (`with browser.new_page(url) as page:`) to close it
@@ -37,7 +38,7 @@ on exit.
 
 The `Browser` boots the next page in the background, so opening a page per test is nearly free.
 Pages have their own DOM, but share the `Browser`'s httpx client and one cookie jar. `close()` the
-`Browser` (or use it as a context manager) to close its httpx client. With pytest:
+`Browser` (or use it as a context manager) to close every page it opened and its httpx client. With pytest:
 
 ```python
 @pytest.fixture(scope="session")
@@ -101,11 +102,10 @@ def index(request):
 def hello(request):
     return "Hello from Django!"
 
-browser = Browser(
+with Browser(
     httpx_transport=WSGITransport(app=app.wsgi),
     mounts={"http://localhost/static/": Path("path/to/htmx/dist")},
-)
-with browser.new_page("/") as page:
+) as browser, browser.new_page("/") as page:
     page.find("button").click()
     print(page.find("#result").text)  # prints "Hello from Django!"
 ```

@@ -27,7 +27,7 @@ No browser involved.
 ```python
 from miniclient.browser import Browser
 
-with Browser().new_page("http://localhost:8000/") as page:
+with Browser() as browser, browser.new_page("http://localhost:8000/") as page:
     page.find("input[name=q]").fill("htmx")
     page.find("form").request_submit()
     page.find("#load-more").click()
