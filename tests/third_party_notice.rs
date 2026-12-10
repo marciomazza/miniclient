@@ -10,7 +10,7 @@ enum Verdict {
 
 /// Names of crates whose licence offers MPL-2.0 as one option and whose other option was
 /// chosen. An entry is a deliberate decision, so it lives in the source where review sees it.
-const ELECTED: &[(&str, &str)] = &[];
+const ELECTED: &[(&str, &str)] = &[("surfman", "MIT OR Apache-2.0")];
 
 /// Whether MPL-2.0 binds the crate: always, never, or only if the licensee picks it.
 #[derive(Clone, Copy, PartialEq)]
