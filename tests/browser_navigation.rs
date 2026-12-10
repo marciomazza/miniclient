@@ -671,3 +671,72 @@ async fn goto_commits_the_body_of_a_non_2xx_response() {
             .is_none()
     );
 }
+
+/// Traverses the history by `delta` and reads the URL and state once `popstate` fires.
+async fn traverse(page: &_miniclient::browser::Page, delta: i32) -> String {
+    eval_str(
+        page,
+        &format!(
+            "new Promise(resolve => {{
+                addEventListener('popstate', () => resolve(location.pathname + location.hash
+                    + ' ' + JSON.stringify(history.state)), {{once: true}});
+                history.go({delta});
+            }})"
+        ),
+    )
+    .await
+}
+
+/// A fragment navigation's entry starts without state; going back restores the earlier one.
+#[tokio::test]
+async fn a_fragment_navigation_starts_an_entry_without_state() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/start", "<p>start</p>");
+    let page = common::page_at(
+        HashMap::new(),
+        Arc::new(mock.clone()),
+        "http://localhost/start",
+    )
+    .await;
+
+    arun_async(
+        &page,
+        "history.replaceState({a: 1}, '', '/a'); location.hash = '#x'",
+    )
+    .await;
+    assert_eq!(
+        eval_str(&page, "JSON.stringify(history.state)").await,
+        "null"
+    );
+
+    assert_eq!(traverse(&page, -1).await, r#"/a {"a":1}"#);
+    assert_eq!(traverse(&page, 1).await, "/a#x null");
+}
+
+/// `replaceState` replaces the current entry even with older entries of the same page behind
+/// it, so traversing back to it finds the replacement.
+#[tokio::test]
+async fn replace_state_replaces_the_current_entry_behind_older_ones() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/start", "<p>start</p>");
+    let page = common::page_at(
+        HashMap::new(),
+        Arc::new(mock.clone()),
+        "http://localhost/start",
+    )
+    .await;
+
+    arun_async(
+        &page,
+        "history.pushState({n: 1}, '', '/one');
+         history.pushState({n: 2}, '', '/two');
+         history.pushState({n: 3}, '', '/three');
+         history.replaceState({n: 4}, '', '/replaced')",
+    )
+    .await;
+
+    assert_eq!(traverse(&page, -1).await, r#"/two {"n":2}"#);
+    assert_eq!(traverse(&page, 1).await, r#"/replaced {"n":4}"#);
+    assert_eq!(traverse(&page, -3).await, "/start null");
+    assert_eq!(traverse(&page, 1).await, r#"/one {"n":1}"#);
+}

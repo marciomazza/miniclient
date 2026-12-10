@@ -50,40 +50,31 @@ impl JointSessionHistory {
         }
     }
 
+    /// Points the diffs on both sides of the pipeline's current entry at its replaced state.
     pub fn replace_history_state(
         &mut self,
         pipeline_id: PipelineId,
-        history_state_id: HistoryStateId,
+        history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) {
-        if let Some(SessionHistoryDiff::Pipeline {
-            new_history_state_id,
-            new_url,
-            ..
-        }) = self.past.iter_mut().find(|diff| match diff {
-            SessionHistoryDiff::Pipeline {
-                pipeline_reloader: NeedsToReload::No(id),
-                ..
-            } => pipeline_id == *id,
-            _ => false,
-        }) {
-            *new_history_state_id = history_state_id;
-            *new_url = url.clone();
+        // The diffs nearest the current entry sit at the end of both vectors.
+        if let Some((state, entry_url)) = self
+            .past
+            .iter_mut()
+            .rev()
+            .find_map(|diff| diff.same_document_entry(pipeline_id, true))
+        {
+            *state = history_state_id;
+            *entry_url = url.clone();
         }
-
-        if let Some(SessionHistoryDiff::Pipeline {
-            old_history_state_id,
-            old_url,
-            ..
-        }) = self.future.iter_mut().find(|diff| match diff {
-            SessionHistoryDiff::Pipeline {
-                pipeline_reloader: NeedsToReload::No(id),
-                ..
-            } => pipeline_id == *id,
-            _ => false,
-        }) {
-            *old_history_state_id = Some(history_state_id);
-            *old_url = url;
+        if let Some((state, entry_url)) = self
+            .future
+            .iter_mut()
+            .rev()
+            .find_map(|diff| diff.same_document_entry(pipeline_id, false))
+        {
+            *state = history_state_id;
+            *entry_url = url;
         }
     }
 
@@ -199,18 +190,54 @@ pub enum SessionHistoryDiff {
         /// The old url
         old_url: ServoUrl,
         /// The new history state id.
-        new_history_state_id: HistoryStateId,
+        new_history_state_id: Option<HistoryStateId>,
         /// The new url
         new_url: ServoUrl,
     },
+    /// Represents a navigation to a fragment, whose new entry starts without state.
     Hash {
         pipeline_reloader: NeedsToReload,
+        old_history_state_id: Option<HistoryStateId>,
         old_url: ServoUrl,
+        new_history_state_id: Option<HistoryStateId>,
         new_url: ServoUrl,
     },
 }
 
 impl SessionHistoryDiff {
+    /// The state and URL of the pipeline's entry this diff leads to (`new`) or from.
+    fn same_document_entry(
+        &mut self,
+        pipeline_id: PipelineId,
+        new: bool,
+    ) -> Option<(&mut Option<HistoryStateId>, &mut ServoUrl)> {
+        let (SessionHistoryDiff::Pipeline {
+            pipeline_reloader: NeedsToReload::No(id),
+            old_history_state_id,
+            old_url,
+            new_history_state_id,
+            new_url,
+        } |
+        SessionHistoryDiff::Hash {
+            pipeline_reloader: NeedsToReload::No(id),
+            old_history_state_id,
+            old_url,
+            new_history_state_id,
+            new_url,
+        }) = self
+        else {
+            return None;
+        };
+        if *id != pipeline_id {
+            return None;
+        }
+        Some(if new {
+            (new_history_state_id, new_url)
+        } else {
+            (old_history_state_id, old_url)
+        })
+    }
+
     /// Returns the old pipeline id if that pipeline is still alive, otherwise returns `None`
     pub fn alive_old_pipeline(&self) -> Option<PipelineId> {
         match *self {

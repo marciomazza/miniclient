@@ -360,6 +360,9 @@ fn navigate_to_fragment(
     // Step 14. Update document for history step application given navigable's active document,
     // historyEntry, true, scriptHistoryIndex, scriptHistoryLength, and historyHandling.
     doc.update_document_for_history_step_application(&old_url, url);
+    // Its Step 7.3. Restore the history object state given document and historyEntry,
+    // whose classic history API state is null.
+    window.History(cx).reset_state();
     // Step 15. Scroll to the fragment given navigable's active document.
     let Some(fragment) = url.fragment() else {
         unreachable!("Must always have a fragment");
