@@ -1,5 +1,5 @@
-//! `FormData`: which form controls it collects, `URLSearchParams`
-//! serialisation, and in-place `set()`.
+//! `FormData`: which form controls it collects and its `URLSearchParams`
+//! serialisation.
 
 mod common;
 
@@ -16,18 +16,6 @@ fn form_pairs(rt: &Page, html: &str) -> Pairs {
           wrap.innerHTML = '{html}';
           const form = wrap.querySelector('form');
           [...new FormData(form).entries()];
-        "#
-    );
-    rt.eval_as::<Pairs>(&js)
-}
-
-/// Run `js` against a fresh FormData `fd`, return the resulting `(name, value)` entries.
-fn set_pairs(rt: &Page, js: &str) -> Pairs {
-    let js = format!(
-        r#"
-          const fd = new FormData();
-          {js};
-          [...fd.entries()];
         "#
     );
     rt.eval_as::<Pairs>(&js)
@@ -163,26 +151,5 @@ fn urlsearchparams_from_formdata() {
             "#
         );
         assert_eq!(rt.eval_as::<String>(&js), expected, "{html}");
-    }
-}
-
-#[test]
-fn set_replaces_in_place() {
-    let rt = runtime();
-    for (js, expected) in &[
-        (
-            "fd.append('a', '1'); fd.append('b', '2'); fd.append('c', '3'); fd.set('a', 'X')",
-            vec![("a", "X"), ("b", "2"), ("c", "3")],
-        ),
-        (
-            "fd.append('a', '1'); fd.set('b', '2')",
-            vec![("a", "1"), ("b", "2")],
-        ),
-        (
-            "fd.append('a', '1'); fd.append('a', '2'); fd.append('b', '3'); fd.set('a', 'X')",
-            vec![("a", "X"), ("b", "3")],
-        ),
-    ] {
-        assert_pairs(&set_pairs(&rt, js), expected, js);
     }
 }

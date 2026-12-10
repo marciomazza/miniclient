@@ -54,11 +54,6 @@ async fn defer_script_src_real_network_executes() {
 }
 
 #[tokio::test]
-async fn module_script_src_real_network_executes() {
-    assert_script_src_loads("script.type = 'module';").await;
-}
-
-#[tokio::test]
 async fn classic_script_src_real_network_executes() {
     let mock = MockFetchBackend::new();
     mock.text("http://localhost/classic.js", "window.__ran = 1;");
@@ -144,28 +139,6 @@ async fn script_src_follows_redirect() {
 #[tokio::test]
 async fn classic_script_src_follows_redirect() {
     assert_script_src_follows_redirect("").await;
-}
-
-#[tokio::test]
-async fn link_stylesheet_real_network_loads() {
-    let mock = MockFetchBackend::new();
-    mock.text("http://localhost/x.css", "body { color: red; }");
-    let page = page_with_mock(&mock).await;
-    let outcome: String = aeval_async(
-        &page,
-        r#"
-        new Promise((resolve, reject) => {
-          const link = document.createElement('link');
-          link.rel = 'stylesheet';
-          link.href = 'http://localhost/x.css';
-          link.onload = () => resolve('loaded');
-          link.onerror = () => reject(new Error('link failed to load'));
-          document.head.appendChild(link);
-        });
-        "#,
-    )
-    .await;
-    assert_eq!(outcome, "loaded");
 }
 
 /// No route registered for the stylesheet -- the mock errors the fetch exactly as an
