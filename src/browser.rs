@@ -4,11 +4,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use crate::ops;
-use crate::runtime::{self, EvalError, EvalOutcome, Wait};
+use tokio::sync::oneshot;
+use url::Url;
+
+use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
 
 /// `[__mini.ref(el), el.tagName]`, or `[null, null]` when nothing matched -- the wire shape
 /// `find`/`parent`'s JS hands back.
@@ -140,55 +141,86 @@ fn resolve_matches(
         .collect())
 }
 
-/// Source of Pages. With `preboot`, it keeps one opening ahead, so taking a page rarely waits;
-/// without it, every take opens on the spot, saving that extra `WebView`.
+type Opening = oneshot::Receiver<Result<runtime::Handle, EvalError>>;
+
+/// Source of Pages. With `preboot`, it keeps one opening ahead at the blank page, so taking a
+/// page rarely waits for a `WebView`; without it, every take opens one on the spot, straight at
+/// its URL, saving that extra `WebView`.
 pub struct Browser {
+    /// Serves each URL prefix from a local directory, ahead of the backend.
     mounts: HashMap<String, PathBuf>,
+    /// Answers every other request of every page; without one, pages reach mounts only.
+    backend: Option<Backend>,
     preboot: bool,
-    next: Mutex<Option<Receiver<runtime::Handle>>>,
+    next: Mutex<Option<Opening>>,
 }
 
 impl Browser {
-    /// `mounts` serves each URL prefix from a local directory, see [`runtime::open`].
-    pub fn new(mounts: HashMap<String, PathBuf>, preboot: bool) -> Self {
-        let next = preboot.then(|| runtime::open(mounts.clone()));
+    pub fn new(mounts: HashMap<String, PathBuf>, backend: Option<Backend>, preboot: bool) -> Self {
+        let next = preboot.then(|| runtime::open(mounts.clone(), backend.clone(), None));
         Self {
             mounts,
+            backend,
             preboot,
             next: Mutex::new(next),
         }
     }
 
-    /// Blocks until the page is open. A new page starts with no cookies or storage, like a new
-    /// browser context.
-    pub fn new_page(&self) -> Page {
-        let ready = {
-            let mut next = self.next.lock().expect("preboot mutex poisoned");
-            let ready = next
-                .take()
-                .unwrap_or_else(|| runtime::open(self.mounts.clone()));
-            if self.preboot {
-                *next = Some(runtime::open(self.mounts.clone()));
-            }
-            ready
-        };
-        let view = ready.recv().expect("the page failed to boot");
+    /// Opens a page at `url`, resolved against [`runtime::BLANK_URL`], as its only history
+    /// entry. A new page starts with no cookies or storage, like a new browser context. Fails,
+    /// closing the page, when its first document cannot load.
+    pub async fn new_page(&self, url: &str) -> Result<Page, EvalError> {
+        let first = Url::parse(runtime::BLANK_URL)
+            .expect("BLANK_URL parses")
+            .join(url)
+            .map_err(|e| EvalError::Other(format!("invalid URL {url}: {e}")))?;
         runtime::clear_site_data();
-        Page { view }
+        let prebooted = {
+            let mut next = self.next.lock().expect("preboot mutex poisoned");
+            let prebooted = next.take();
+            if self.preboot {
+                *next = Some(runtime::open(
+                    self.mounts.clone(),
+                    self.backend.clone(),
+                    None,
+                ));
+            }
+            prebooted
+        };
+        let opening = prebooted.unwrap_or_else(|| {
+            runtime::open(
+                self.mounts.clone(),
+                self.backend.clone(),
+                Some(first.clone()),
+            )
+        });
+        let view = opening.await.unwrap_or_else(|_| Err(closed()))?;
+        let page = Page { view };
+        // A prebooted page sits at the blank page, which the first document replaces.
+        if self.preboot {
+            page.view
+                .send_navigate(first.as_str(), true)
+                .await
+                .unwrap_or_else(|_| Err(closed()))?;
+        }
+        Ok(page)
     }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
         let next = self.next.get_mut().unwrap_or_else(|e| e.into_inner());
-        if let Some(view) = next.take().and_then(|ready| ready.recv().ok()) {
-            runtime::close(view);
+        if let Some(mut opening) = next.take() {
+            // A page still opening is closed by the runtime once nobody can receive it.
+            opening.close();
+            if let Ok(Ok(view)) = opening.try_recv() {
+                runtime::close(view);
+            }
         }
     }
 }
 
-/// One page: a `WebView` on the engine thread, booted at [`runtime::BLANK_URL`] and closed when
-/// this is dropped.
+/// One page: a `WebView` on the engine thread, closed when this is dropped.
 pub struct Page {
     view: runtime::Handle,
 }
@@ -235,14 +267,6 @@ impl Page {
         resolve_matches(&self.view, outcome)
     }
 
-    /// Sends every later request of this page to `backend`.
-    pub async fn install_fetch_backend(&self, backend: Arc<dyn ops::FetchBackend + Send + Sync>) {
-        self.view
-            .send_install_fetch_backend(backend)
-            .await
-            .expect("install channel dropped");
-    }
-
     /// Binds the global `name` to `callable`, in this document and every one that replaces it.
     pub async fn register_rust_function(
         &self,
@@ -259,7 +283,7 @@ impl Page {
     /// history carry over; elements found before then stop working.
     pub async fn goto(&self, url: &str) -> Result<(), EvalError> {
         self.view
-            .send_navigate(url)
+            .send_navigate(url, false)
             .await
             .unwrap_or_else(|_| Err(closed()))?;
         Ok(())
@@ -401,21 +425,55 @@ impl Element {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
-    use super::Browser;
+    use super::{Browser, Page};
+    use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
     use crate::runtime::Wait;
+
+    /// Answers every request with an empty HTML document.
+    struct Empty;
+
+    #[async_trait::async_trait(?Send)]
+    impl FetchBackend for Empty {
+        async fn fetch(&self, req: FetchRequest) -> Result<FetchResponse, String> {
+            Ok(FetchResponse {
+                status: 200,
+                status_text: String::new(),
+                headers: vec![("content-type".into(), "text/html".into())],
+                body: Some(Vec::new()),
+                url: req.url,
+            })
+        }
+
+        fn abort(&self, _request_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn browser() -> Browser {
+        Browser::new(HashMap::new(), Some(Arc::new(Empty)), false)
+    }
+
+    async fn empty_page() -> Page {
+        browser().new_page("/").await.unwrap()
+    }
 
     #[test]
     fn opens_and_closes_concurrently() {
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| {
-                    let browser = Browser::new(HashMap::new(), false);
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    let browser = browser();
                     for _ in 0..3 {
-                        browser.new_page().close();
+                        rt.block_on(browser.new_page("/")).unwrap().close();
                     }
                     // The last one closes via Drop instead.
-                    browser.new_page();
+                    rt.block_on(browser.new_page("/")).unwrap();
                 })
             })
             .collect();
@@ -426,7 +484,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_locates_an_element_and_reads_it_back() {
-        let page = Browser::new(HashMap::new(), false).new_page();
+        let page = empty_page().await;
         page.eval(
             r#"document.body.innerHTML = '<p id="a">hello <b>world</b></p>';"#.into(),
             Wait::None,
@@ -445,7 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_with_text_filters_matches() {
-        let page = Browser::new(HashMap::new(), false).new_page();
+        let page = empty_page().await;
         page.eval(
             "document.body.innerHTML = '<p>no</p><p>yes match</p>';".into(),
             Wait::None,
@@ -464,7 +522,7 @@ mod tests {
 
     #[tokio::test]
     async fn parent_and_nested_find_walk_the_tree() {
-        let page = Browser::new(HashMap::new(), false).new_page();
+        let page = empty_page().await;
         page.eval(
             r#"document.body.innerHTML = '<div id="outer"><span>child</span></div>';"#.into(),
             Wait::None,
@@ -489,7 +547,7 @@ mod tests {
 
     #[tokio::test]
     async fn element_outlives_a_closed_page_without_panicking() {
-        let page = Browser::new(HashMap::new(), false).new_page();
+        let page = empty_page().await;
         page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap();
@@ -504,7 +562,7 @@ mod tests {
     /// must tear the element's later access down silently too.
     #[tokio::test]
     async fn element_outlives_a_dropped_page_without_panicking() {
-        let page = Browser::new(HashMap::new(), false).new_page();
+        let page = empty_page().await;
         page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap();
@@ -520,7 +578,7 @@ mod tests {
     /// effect. Long enough that the page, which runs on its own, cannot fire it first.
     #[tokio::test]
     async fn no_wait_does_not_drain_while_settle_does() {
-        let page = Browser::new(HashMap::new(), false).new_page();
+        let page = empty_page().await;
         page.eval(
             "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
             Wait::None,

@@ -26,7 +26,7 @@ _REQUEST = {"id": "1", "method": "POST", "url": "http://t/"}
 
 async def test_abort_before_the_request_starts_never_sends_it() -> None:
     server = _Server()
-    fetch, abort = _make_fetch_op(new_client(server))
+    fetch, abort = _make_fetch_op(new_client(server), asyncio.get_running_loop())
     abort("1")
     with pytest.raises(RuntimeError, match="fetch aborted"):
         await asyncio.wait_for(fetch(_REQUEST), 1)
@@ -35,7 +35,7 @@ async def test_abort_before_the_request_starts_never_sends_it() -> None:
 
 async def test_abort_cancels_a_request_in_flight() -> None:
     server = _Server()
-    fetch, abort = _make_fetch_op(new_client(server))
+    fetch, abort = _make_fetch_op(new_client(server), asyncio.get_running_loop())
     task = asyncio.ensure_future(fetch(_REQUEST))
     await server.received.wait()
     abort("1")

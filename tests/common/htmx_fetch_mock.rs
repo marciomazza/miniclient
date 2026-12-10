@@ -103,6 +103,25 @@ impl HtmxFetchMock {
         Self::default()
     }
 
+    /// Answers the next GET of exactly `url` with `body`, for the page's own first document.
+    pub fn html_once(&self, url: &str, body: &str) {
+        self.0
+            .entries
+            .lock()
+            .expect("lock poisoned")
+            .push(MockEntry {
+                method: "GET".into(),
+                pattern: Regex::new(&format!("^{}$", regex::escape(url))).expect("an escaped URL"),
+                body: body.into(),
+                status: 200,
+                headers: HashMap::from([("content-type".into(), "text/html".into())]),
+                once: true,
+                used: false,
+                is_error: false,
+                error_msg: String::new(),
+            });
+    }
+
     fn find_seq_match(&self, method: &str, url: &str) -> Option<Arc<SeqEntry>> {
         self.0
             .seq_entries

@@ -8,10 +8,9 @@ mod common;
 use std::collections::HashMap;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use _miniclient::browser::{Browser, Page};
-use common::fetch_mock::{MockFetchBackend, open};
+use _miniclient::browser::Page;
+use common::fetch_mock::{MockFetchBackend, blank_page_with_mounts, open};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 const HTMX_SCRIPT_TAG: &str = "<script src='http://localhost/vendor/htmx.js'></script>";
@@ -23,9 +22,7 @@ fn htmx_mounts() -> HashMap<String, PathBuf> {
 /// A fresh `Page` that can reach the vendored `htmx.js` via a resource mount, with the given
 /// mock fetch backend installed.
 async fn htmx_page(mock: &MockFetchBackend) -> Page {
-    let page = Browser::new(htmx_mounts(), false).new_page();
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
-    page
+    blank_page_with_mounts(htmx_mounts(), mock).await
 }
 
 #[tokio::test]

@@ -40,7 +40,7 @@ def _response_dict(r: httpx.Response) -> dict:
     }
 
 
-def _make_fetch_op(httpx_client: httpx.AsyncClient):
+def _make_fetch_op(httpx_client: httpx.AsyncClient, loop: asyncio.AbstractEventLoop):
     # Tracks in-flight requests by the id JS generates per fetch, so an
     # AbortSignal/ClientRequest.destroy() can cancel the actual network I/O
     # instead of just discarding the eventual result.
@@ -50,7 +50,6 @@ def _make_fetch_op(httpx_client: httpx.AsyncClient):
     # __host_fetch_abort is a sync-bound op, invoked from this runtime's own
     # dedicated thread rather than this event loop's thread -- Task.cancel() isn't
     # thread-safe, so it must be scheduled back onto the loop that owns it.
-    loop = asyncio.get_running_loop()
 
     async def _do_fetch(req: dict) -> dict:
         body = req.get("body")

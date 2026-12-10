@@ -1,13 +1,14 @@
 import asyncio
 import json
 
+import httpx2 as httpx
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 from playwright.async_api import Page
 
 from crosscheck.crosscheck import _JS_SERIALIZE
 from crosscheck.strategies import st_html_form, st_some_text_maybe_empty
-from miniclient.browser import AsyncPage, Browser
+from miniclient.browser import AsyncBrowser, AsyncPage
 
 pytestmark = pytest.mark.cross
 
@@ -22,18 +23,21 @@ class DomCheck:
     No network, no WSGI server, no htmx — HTML is injected directly.
     """
 
-    def __init__(self, client: AsyncPage, page: Page) -> None:
+    def __init__(self, browser: AsyncBrowser, client: AsyncPage, page: Page) -> None:
+        self._browser = browser
         self._client = client
         self._page = page
 
     @classmethod
     async def create(cls, html: str, page: Page) -> "DomCheck":
-        client = AsyncPage(Browser())
+        blank = httpx.MockTransport(lambda _: httpx.Response(200, html=""))
+        browser = AsyncBrowser(httpx_transport=blank)
+        client = await browser.new_page("http://localhost/")
         # Set innerHTML directly without htmx.process so that neither side adds
         # htmx-specific attributes (e.g. data-htmx-powered) during setup.
         await client.eval(f"document.documentElement.innerHTML = {json.dumps(html)}")
         await page.set_content(html, wait_until="domcontentloaded")
-        return cls(client, page)
+        return cls(browser, client, page)
 
     async def fill(self, selector: str, value: str) -> None:
         el = self._client.find(selector)
@@ -57,7 +61,8 @@ class DomCheck:
         assert client == page
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        self._client.close()
+        await self._browser.aclose()
 
 
 @given(form=st_html_form(), data=st.data())

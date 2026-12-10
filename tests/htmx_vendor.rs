@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use std::path::Path;
 
+use _miniclient::browser::Browser;
 use common::htmx_fetch_mock::HtmxFetchMock;
-use common::{Browser, EvalExt, load_scripts};
+use common::{EvalExt, load_scripts};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 const HTMX_TEST_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/test");
@@ -123,9 +124,13 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
         ("http://localhost/vendor/".into(), VENDOR_HTMX_SRC.into()),
         ("http://localhost/test/".into(), HTMX_TEST_ROOT.into()),
     ]);
-    let rt = Browser::new(mounts, false).new_page();
     let mock = HtmxFetchMock::new();
-    common::block_on(rt.install_fetch_backend(std::sync::Arc::new(mock.clone())));
+    mock.html_once("http://localhost/", "");
+    let rt = common::block_on(
+        Browser::new(mounts, Some(std::sync::Arc::new(mock.clone())), false)
+            .new_page("http://localhost/"),
+    )
+    .expect("the empty page loads");
 
     load_scripts(&rt, &["http://localhost/vendor/htmx.js"]);
     rt.run("document.body.innerHTML = '<div id=\"test-playground\"></div>'");

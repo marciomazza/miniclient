@@ -13,40 +13,45 @@ from miniclient._miniclient import (
 )
 from miniclient.fetch import _make_fetch_op, new_client
 
+# Every native `Page` method is already async-facing; the facade adds nothing to it.
+AsyncPage = NativePage
 
-class AsyncPage(NativePage):
-    """Async-facing page: a `Page` native extended with the httpx client/fetch backend
-    its ops call into. Every other method (`find`, `find_all`, `goto`, `eval`,
-    `close`) is inherited straight from the native class.
+
+class AsyncBrowser(NativeBrowser):
+    """Opens `AsyncPage`s that share one transport and one set of mounts, keeping one blank page
+    booted in the background so opening a page doesn't wait for it. `preboot=False` opens each
+    page on the spot instead, saving that extra page.
+
+    Every page's requests run on the event loop this is created in, so an ASGI app the transport
+    serves sees the loop its fixtures set up -- create it in the loop the pages are used from.
     """
 
-    def __new__(cls, browser: Browser) -> Self:
-        # `type.__call__` hands both __new__ and __init__ the same call args -- the native
-        # `Page.__new__` takes the `Browser` that hands it a pre-booted runtime.
-        return cast(Self, super().__new__(cls, browser))
+    _httpx_client: httpx.AsyncClient
 
-    def __init__(self, browser: Browser) -> None:
-        # No `async with`: `install_host_ops` only needs the client to exist and a
-        # loop running (true here, same as whenever this is itself awaited into
-        # existence) -- entering the client's own async context buys nothing `send()`
-        # requires (it only ever checks for CLOSED), so there's nothing to await yet.
-        self._httpx_client = new_client(browser._transport)
-        fetch_op, fetch_abort_op = _make_fetch_op(self._httpx_client)
-        self.install_host_ops(fetch_op, fetch_abort_op)
+    def __new__(
+        cls,
+        httpx_transport: httpx.AsyncBaseTransport | None = None,
+        mounts: dict[str, Path] | None = None,
+        preboot: bool = True,
+    ) -> Self:
+        return cls._on_loop(asyncio.get_running_loop(), httpx_transport, mounts, preboot)
 
-    async def url(self) -> str:
-        """The current document URL (`location.href`)."""
-        return cast(str, await self.eval("location.href"))
-
-    def __enter__(self) -> Self:
+    @classmethod
+    def _on_loop(
+        cls,
+        loop: asyncio.AbstractEventLoop,
+        httpx_transport: httpx.AsyncBaseTransport | None,
+        mounts: dict[str, Path] | None,
+        preboot: bool,
+    ) -> Self:
+        client = new_client(httpx_transport)
+        fetch_op, fetch_abort_op = _make_fetch_op(client, loop)
+        self = cast(Self, super().__new__(cls, fetch_op, fetch_abort_op, loop, mounts, preboot))
+        self._httpx_client = client
         return self
 
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
     async def aclose(self) -> None:
-        """Like close(), but also awaits the shared httpx client's teardown."""
-        self.close()
+        """Closes the httpx client the pages' requests go through."""
         await self._httpx_client.aclose()
 
     async def __aenter__(self) -> Self:
@@ -58,12 +63,12 @@ class AsyncPage(NativePage):
 
 # --- Synchronous facade ---
 #
-# Page needs *a* loop to drive the native async-facing calls (eval, fill, click, ...)
-# through `loop.run_until_complete()`. It uses a private event loop on the caller's own
-# thread rather than spinning up a separate thread, purely because asyncio can't nest
-# `run_until_complete` on a thread that already has a running loop -- Page.__init__
-# checks for that and raises up front instead of letting the violation surface later as
-# a cryptic RuntimeError. Async callers should use AsyncPage instead.
+# Browser owns a private event loop on the caller's own thread, which drives the native
+# async-facing calls (eval, fill, click, ...) through `loop.run_until_complete()` and runs
+# every page's requests while it does. No separate thread: asyncio can't nest
+# `run_until_complete` on a thread that already has a running loop, so Browser.__init__
+# checks for that and raises up front instead of letting the violation surface later as a
+# cryptic RuntimeError. Async callers should use AsyncBrowser instead.
 #
 # The native Page/Element have no thread affinity: each owns a dedicated OS thread
 # internally and every call crosses to it over a channel, so this has nothing to do
@@ -165,40 +170,14 @@ def _wrap(native: NativeElement | None, loop: asyncio.AbstractEventLoop) -> Elem
 
 
 class Page:
-    """Synchronous facade over AsyncPage, running on a persistent event
-    loop on the caller's own thread (see the "Synchronous facade" note
-    above).
-
-    Must not be constructed from a thread that already has a running event
-    loop (e.g. inside `async def` code) — use AsyncPage there instead.
+    """Synchronous facade over AsyncPage, driven by its `Browser`'s event loop (see the
+    "Synchronous facade" note above). `Browser.new_page()` opens one.
     """
 
-    def __init__(self, browser: Browser) -> None:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            raise RuntimeError(
-                "Page() can't be used on a thread with a running event loop "
-                "(e.g. inside `async def` code) — use AsyncPage instead."
-            )
-
+    def __init__(self, page: AsyncPage, loop: asyncio.AbstractEventLoop) -> None:
+        self._async = page
+        self._loop = loop
         self._closed = False
-        self._loop = asyncio.new_event_loop()
-
-        async def _make_async_page() -> AsyncPage:
-            # AsyncPage.__init__ needs a loop running (to call install_host_ops) --
-            # running this one-line coroutine on self._loop supplies that.
-            return AsyncPage(browser)
-
-        try:
-            self._async = self._loop.run_until_complete(_make_async_page())
-        except BaseException:
-            # Nothing to close later, so don't leak the loop.
-            self._closed = True
-            self._loop.close()
-            raise
 
     def eval(self, code: str) -> object:
         """Evaluate arbitrary JavaScript and return the result.
@@ -226,13 +205,8 @@ class Page:
         self._loop.run_until_complete(self._async.goto(url))
 
     def close(self) -> None:
-        if self._closed:
-            return
         self._closed = True
-        try:
-            self._loop.run_until_complete(self._async.aclose())
-        finally:
-            self._loop.close()
+        self._async.close()
 
     def __enter__(self) -> Self:
         return self
@@ -250,12 +224,12 @@ class Page:
             pass
 
 
-class Browser(NativeBrowser):
-    """Shares one transport and one set of mounts across the `Page`s created from it, keeping one
-    blank runtime booted in the background so a new `Page` doesn't pay the startup cost.
-    `preboot=False` boots each Page's runtime on the spot instead, saving that extra isolate.
+class Browser:
+    """Opens `Page`s that share one transport and one set of mounts; see `AsyncBrowser`, which
+    this drives on an event loop of its own.
 
-    Each Page still gets its own event loop and httpx client, which is bound to the loop it ran on.
+    Must not be constructed from a thread that already has a running event loop (e.g. inside
+    `async def` code) -- use AsyncBrowser there instead.
     """
 
     def __init__(
@@ -264,4 +238,32 @@ class Browser(NativeBrowser):
         mounts: dict[str, Path] | None = None,
         preboot: bool = True,
     ) -> None:
-        self._transport = httpx_transport
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(
+                "Browser() can't be used on a thread with a running event loop "
+                "(e.g. inside `async def` code) — use AsyncBrowser instead."
+            )
+        self._loop = asyncio.new_event_loop()
+        self._async = AsyncBrowser._on_loop(self._loop, httpx_transport, mounts, preboot)
+
+    def new_page(self, url: str) -> Page:
+        """Open a page at `url`, fetching and loading its document as `goto()` does."""
+        return Page(self._loop.run_until_complete(self._async.new_page(url)), self._loop)
+
+    def close(self) -> None:
+        if self._loop.is_closed():
+            return
+        try:
+            self._loop.run_until_complete(self._async.aclose())
+        finally:
+            self._loop.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()

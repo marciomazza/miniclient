@@ -4,20 +4,15 @@
 
 mod common;
 
-use std::collections::HashMap;
-
-use std::sync::Arc;
-
-use _miniclient::browser::{Browser, Page};
+use _miniclient::browser::Page;
 use _miniclient::runtime::Wait;
 use common::decode_outcome;
-use common::fetch_mock::{MockFetchBackend, open};
+use common::fetch_mock::{MockFetchBackend, blank_page, open};
 
 /// A fresh `Page` showing a document that holds `html`.
 async fn page_with(html: &str) -> Page {
-    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
+    let page = blank_page(&mock).await;
     open(&page, &mock, html).await;
     page
 }
@@ -64,7 +59,7 @@ async fn element_eval_awaits_a_promise() {
 
 #[tokio::test]
 async fn page_eval_returns_completion_value_and_awaits_a_promise() {
-    let page = Browser::new(HashMap::new(), false).new_page();
+    let page = blank_page(&MockFetchBackend::new()).await;
     let v: i64 = decode_outcome(page.eval("1; 2; 3".into(), Wait::Promise).await);
     assert_eq!(v, 3);
     let v: i64 = decode_outcome(
@@ -76,7 +71,7 @@ async fn page_eval_returns_completion_value_and_awaits_a_promise() {
 
 #[tokio::test]
 async fn page_eval_declarations_persist_on_global_scope() {
-    let page = Browser::new(HashMap::new(), false).new_page();
+    let page = blank_page(&MockFetchBackend::new()).await;
     page.eval("var x = 1".into(), Wait::Promise).await.unwrap();
     let x: i64 = decode_outcome(page.eval("x".into(), Wait::Promise).await);
     assert_eq!(x, 1);
@@ -84,7 +79,7 @@ async fn page_eval_declarations_persist_on_global_scope() {
 
 #[tokio::test]
 async fn page_eval_allows_implicit_global_assignment() {
-    let page = Browser::new(HashMap::new(), false).new_page();
+    let page = blank_page(&MockFetchBackend::new()).await;
     page.eval("undeclaredGlobal = 1".into(), Wait::Promise)
         .await
         .unwrap();
@@ -113,7 +108,7 @@ async fn element_parent_walks_up_the_tree() {
 /// `<html>`'s parent is the document node, not an `Element`, so `parentElement` is `null`.
 #[tokio::test]
 async fn element_parent_is_none_for_root_html_element() {
-    let page = Browser::new(HashMap::new(), false).new_page();
+    let page = blank_page(&MockFetchBackend::new()).await;
     let html = page.find("html", None).await.unwrap().unwrap();
     assert!(html.parent().await.unwrap().is_none());
 }
