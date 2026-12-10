@@ -51,7 +51,8 @@ class AsyncBrowser(NativeBrowser):
         return self
 
     async def aclose(self) -> None:
-        """Closes the httpx client the pages' requests go through."""
+        """Closes every page this opened, then the httpx client their requests go through."""
+        self.close()
         await self._httpx_client.aclose()
 
     async def __aenter__(self) -> Self:

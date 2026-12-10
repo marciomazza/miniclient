@@ -152,6 +152,8 @@ pub struct Browser {
     backend: Option<Backend>,
     preboot: bool,
     next: Mutex<Option<Opening>>,
+    /// Every page opened, for `close`. Closing one already gone is a no-op.
+    pages: Mutex<Vec<runtime::Handle>>,
 }
 
 impl Browser {
@@ -162,6 +164,7 @@ impl Browser {
             backend,
             preboot,
             next: Mutex::new(next),
+            pages: Mutex::default(),
         }
     }
 
@@ -202,7 +205,18 @@ impl Browser {
                 .await
                 .unwrap_or_else(|_| Err(closed()))?;
         }
+        self.pages
+            .lock()
+            .expect("pages mutex poisoned")
+            .push(page.view);
         Ok(page)
+    }
+
+    /// Closes every page this opened, blocking until they are gone. Their `Page`s stay usable,
+    /// failing.
+    pub fn close(&self) {
+        let pages = std::mem::take(&mut *self.pages.lock().expect("pages mutex poisoned"));
+        pages.into_iter().for_each(runtime::close);
     }
 }
 
@@ -554,6 +568,15 @@ mod tests {
         page.close();
 
         assert!(p.text().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn closing_the_browser_closes_its_pages() {
+        let browser = browser();
+        let page = browser.new_page("/").await.unwrap();
+        browser.close();
+
+        assert!(page.find("body", None).await.is_err());
     }
 
     /// `Element` copies its page's handle rather than borrowing from `Page` (see the
