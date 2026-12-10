@@ -9,7 +9,9 @@ pub mod htmx_fetch_mock;
 
 use std::collections::HashMap;
 
+use _miniclient::browser::Browser;
 pub use _miniclient::browser::Page;
+use _miniclient::runtime::Backend;
 use _miniclient::runtime::{EvalError, EvalOutcome, Wait};
 
 /// A page at an empty document, its fetch backend a mock with no other route.
@@ -168,4 +170,16 @@ pub async fn arun_async(page: &Page, src: &str) {
     aeval_outcome(page, src, Wait::Promise)
         .await
         .expect("eval succeeded");
+}
+
+/// A page whose fetch backend is `backend`, opened at `url`, which `backend` must answer.
+pub async fn page_at(
+    mounts: HashMap<String, std::path::PathBuf>,
+    backend: Backend,
+    url: &str,
+) -> Page {
+    Browser::new(mounts, Some(backend), false)
+        .new_page(url)
+        .await
+        .expect("the page loads")
 }
