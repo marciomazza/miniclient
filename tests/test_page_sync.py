@@ -84,7 +84,8 @@ def test_page_context_manager_closes(browser: Browser, httpx_mock: HTTPXMock) ->
     httpx_mock.add_response(url="http://localhost/", html="<p>hi</p>")
     with browser.new_page("http://localhost/") as b:
         assert b.find("p") is not None
-    assert b._closed
+    with pytest.raises(RuntimeError, match="closed"):
+        b.find("p")
 
 
 # ---------------------------------------------------------------------------

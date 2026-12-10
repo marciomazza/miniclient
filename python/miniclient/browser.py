@@ -177,7 +177,6 @@ class Page:
     def __init__(self, page: AsyncPage, loop: asyncio.AbstractEventLoop) -> None:
         self._async = page
         self._loop = loop
-        self._closed = False
 
     def eval(self, code: str) -> object:
         """Evaluate arbitrary JavaScript and return the result.
@@ -205,7 +204,6 @@ class Page:
         self._loop.run_until_complete(self._async.goto(url))
 
     def close(self) -> None:
-        self._closed = True
         self._async.close()
 
     def __enter__(self) -> Self:

@@ -17,7 +17,7 @@ use servo::{
     UrlRequest, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate,
 };
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
 
 use crate::ops::{self, FetchRequest};
@@ -62,6 +62,10 @@ pub enum Wait {
 /// The location every page boots at, before anything navigates it. Not `about:blank`:
 /// resource mounts and relative URLs in `Page::load` content resolve against it.
 pub const BLANK_URL: &str = "http://localhost/";
+
+pub fn blank_url() -> Url {
+    Url::parse(BLANK_URL).expect("BLANK_URL parses")
+}
 
 const BLANK_HTML: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
 const MINI_JS: &str = include_str!("mini.js");
@@ -284,7 +288,7 @@ async fn handle(command: Command) {
             let opened = open_view(mounts, backend, url).await;
             // Nobody is left to close a page whose opener gave up waiting.
             if let Err(Ok(handle)) = reply.send(opened) {
-                engine().views.borrow_mut().remove(&handle.view);
+                remove_view(handle.view);
             }
         }
         Command::Eval {
@@ -337,12 +341,17 @@ async fn handle(command: Command) {
         }
         Command::Shutdown { .. } => unreachable!("the engine loop handles Shutdown itself"),
         Command::Close { view: id, reply } => {
-            // Dropping the last `WebView` handle closes it in Servo.
-            if let Some(view) = engine().views.borrow_mut().remove(&id) {
-                view.delegate.closed.notify_waiters();
-            }
+            remove_view(id);
             reply.send(()).ok();
         }
+    }
+}
+
+/// Closes a page and aborts its fetches still in flight. Dropping the last `WebView` handle
+/// closes it in Servo.
+fn remove_view(id: ViewId) {
+    if let Some(view) = engine().views.borrow_mut().remove(&id) {
+        view.delegate.closed.send_replace(true);
     }
 }
 
@@ -373,21 +382,20 @@ async fn open_view(
         loads_expected: Cell::new(1),
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
-        closed: Rc::default(),
+        closed: watch::Sender::new(false),
     });
     let webview = WebViewBuilder::new(&engine.servo, engine.rendering.clone())
         .delegate(delegate.clone())
         .user_content_manager(engine.user_content.clone())
-        // Opening at the first URL rather than loading it later keeps about:blank out of
-        // history.
-        .url(url.unwrap_or_else(|| Url::parse(BLANK_URL).expect("BLANK_URL parses")))
+        // Opening straight at the first URL keeps about:blank out of history.
+        .url(url.unwrap_or_else(blank_url))
         .build();
     let view = Rc::new(View { webview, delegate });
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
     if let Err(e) = view.finish_navigation().await {
-        engine.views.borrow_mut().remove(&id);
+        remove_view(id);
         return Err(e);
     }
     Ok(Handle { view: id })
@@ -557,7 +565,7 @@ struct Delegate {
     navigation_error: RefCell<Option<String>>,
     next_request: Cell<u64>,
     /// Wakes the page's fetches in flight when it closes, so none outlives it.
-    closed: Rc<Notify>,
+    closed: watch::Sender<bool>,
 }
 
 impl Delegate {
@@ -606,13 +614,14 @@ impl WebViewDelegate for Delegate {
             body: request.body.clone(),
         };
         let delegate = self.me.clone();
-        let closed = self.closed.clone();
+        // Subscribed before the task first runs, so a close in between is not missed.
+        let mut closed = self.closed.subscribe();
         tokio::task::spawn_local(async move {
             let id = request.id.clone();
             let gone = async {
                 tokio::select! {
                     () = load.cancelled() => {}
-                    () = closed.notified() => {}
+                    _ = closed.wait_for(|closed| *closed) => {}
                 }
             };
             let outcome = tokio::select! {
