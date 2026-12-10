@@ -3,13 +3,13 @@
 
 mod common;
 
-use common::{EvalExt, Page, runtime};
+use common::{EvalExt, Page, page};
 
 type Pairs = Vec<(String, String)>;
 
 /// Build a form from `html`, collect its FormData, return the `(name, value)` entries.
 /// The case HTML only ever uses double quotes, so a single-quoted JS string is safe.
-fn form_pairs(rt: &Page, html: &str) -> Pairs {
+fn form_pairs(page: &Page, html: &str) -> Pairs {
     let js = format!(
         r#"
           const wrap = document.createElement('div');
@@ -18,7 +18,7 @@ fn form_pairs(rt: &Page, html: &str) -> Pairs {
           [...new FormData(form).entries()];
         "#
     );
-    rt.eval_as::<Pairs>(&js)
+    page.eval_as::<Pairs>(&js)
 }
 
 /// Compare collected `(name, value)` entries against `&str` literal pairs.
@@ -32,7 +32,7 @@ fn assert_pairs(actual: &[(String, String)], expected: &[(&str, &str)], msg: &st
 
 #[test]
 fn collects_successful_controls() {
-    let rt = runtime();
+    let page = page();
     for (html, expected) in &[
         (
             r#"<form><input name="x" type="text" value="hello"></form>"#,
@@ -99,13 +99,13 @@ fn collects_successful_controls() {
             vec![("size", "m")],
         ),
     ] {
-        assert_pairs(&form_pairs(&rt, html), expected, html);
+        assert_pairs(&form_pairs(&page, html), expected, html);
     }
 }
 
 #[test]
 fn excludes_unsuccessful_controls() {
-    let rt = runtime();
+    let page = page();
     // A `type="file"` input with no selected files is NOT excluded: per spec it still
     // contributes an entry (an empty `File`), which `Pairs`' string-only JSON marshalling
     // can't represent -- left untested here, not a control this algorithm excludes.
@@ -119,13 +119,13 @@ fn excludes_unsuccessful_controls() {
         r#"<form><select name="x"></select></form>"#,
         r#"<form><select name="x" multiple><option value="a">A</option></select></form>"#,
     ] {
-        assert!(form_pairs(&rt, html).is_empty(), "{html}");
+        assert!(form_pairs(&page, html).is_empty(), "{html}");
     }
 }
 
 #[test]
 fn urlsearchparams_from_formdata() {
-    let rt = runtime();
+    let page = page();
     for (html, expected) in [
         (r#"<form><input name="x" value="hello"></form>"#, "x=hello"),
         (
@@ -150,6 +150,6 @@ fn urlsearchparams_from_formdata() {
               new URLSearchParams(new FormData(form)).toString();
             "#
         );
-        assert_eq!(rt.eval_as::<String>(&js), expected, "{html}");
+        assert_eq!(page.eval_as::<String>(&js), expected, "{html}");
     }
 }

@@ -8,8 +8,8 @@ const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/
 
 #[test]
 fn response_accepts_the_global_stream() {
-    let rt = common::runtime();
-    let bytes = rt.eval_promise::<Vec<u8>>(
+    let page = common::page();
+    let bytes = page.eval_promise::<Vec<u8>>(
         r#"
         (async () => {
           const stream = new ReadableStream({
@@ -32,15 +32,15 @@ fn hx_multipart_parses_chunked_straddled_boundaries() {
     // markers straddle chunk edges and chunks arrive after the parser's first read(). Every part
     // must come through whole and in order.
     let mounts = HashMap::from([("http://localhost/vendor/".into(), VENDOR_HTMX_SRC.into())]);
-    let rt = common::mounted_runtime(mounts);
+    let page = common::mounted_page(mounts);
     load_scripts(
-        &rt,
+        &page,
         &[
             "http://localhost/vendor/htmx.js",
             "http://localhost/vendor/ext/hx-multipart.js",
         ],
     );
-    let parts = rt.eval_promise::<Vec<String>>(
+    let parts = page.eval_promise::<Vec<String>>(
         r#"
         (async () => {
           const CRLF = String.fromCharCode(13, 10);

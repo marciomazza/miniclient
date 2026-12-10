@@ -13,12 +13,12 @@ pub use _miniclient::browser::Page;
 use _miniclient::runtime::{EvalError, EvalOutcome, Wait};
 
 /// A page at an empty document, its fetch backend a mock with no other route.
-pub fn runtime() -> Page {
-    mounted_runtime(HashMap::new())
+pub fn page() -> Page {
+    mounted_page(HashMap::new())
 }
 
-/// Like [`runtime`], with `mounts` served ahead of the mock.
-pub fn mounted_runtime(mounts: HashMap<String, std::path::PathBuf>) -> Page {
+/// Like [`page`], with `mounts` served ahead of the mock.
+pub fn mounted_page(mounts: HashMap<String, std::path::PathBuf>) -> Page {
     block_on(fetch_mock::blank_page_with_mounts(
         mounts,
         &fetch_mock::MockFetchBackend::new(),
@@ -35,9 +35,9 @@ pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
 
 /// Runs the scripts at `srcs` in order, each finished before the next starts.
 #[allow(dead_code)]
-pub fn load_scripts(rt: &Page, srcs: &[&str]) {
+pub fn load_scripts(page: &Page, srcs: &[&str]) {
     let srcs = serde_json::to_string(srcs).expect("URLs serialize");
-    rt.run_promise(&format!(
+    page.run_promise(&format!(
         "(async () => {{
            for (const src of {srcs})
              await new Promise((resolve, reject) => {{
@@ -51,7 +51,7 @@ pub fn load_scripts(rt: &Page, srcs: &[&str]) {
     ));
 }
 
-/// Lets tests write `rt.eval_as::<T>(src)` / `rt.eval_promise::<T>(src)`. Each snippet is wrapped in a
+/// Lets tests write `page.eval_as::<T>(src)` / `page.eval_promise::<T>(src)`. Each snippet is wrapped in a
 /// block so its `let`/`const`/`class` bindings don't leak into the shared global scope — one
 /// `Page` can run many snippets that all declare the same names. The block's completion value
 /// is still returned, so keep the last line an expression.
@@ -126,8 +126,8 @@ pub fn refusal(outcome: EvalOutcome) -> String {
     }
 }
 
-fn eval_blocking(rt: &Page, src: &str, wait: Wait) -> EvalOutcome {
-    block_on(rt.eval(format!("{{ {src} }}"), wait))
+fn eval_blocking(page: &Page, src: &str, wait: Wait) -> EvalOutcome {
+    block_on(page.eval(format!("{{ {src} }}"), wait))
 }
 
 /// The raw JSON text a successful eval produced (`None` for `undefined`/`null`).
@@ -154,18 +154,18 @@ pub fn decode_outcome<T: serde::de::DeserializeOwned>(outcome: EvalOutcome) -> T
     decode(outcome)
 }
 
-async fn aeval_outcome(rt: &Page, src: &str, wait: Wait) -> EvalOutcome {
-    rt.eval(format!("{{ {src} }}"), wait).await
+async fn aeval_outcome(page: &Page, src: &str, wait: Wait) -> EvalOutcome {
+    page.eval(format!("{{ {src} }}"), wait).await
 }
 
 /// Async counterparts of [`EvalExt`]'s methods, for use inside a `#[tokio::test]`, where
 /// [`block_on`] would panic on the nested runtime.
-pub async fn aeval_async<T: serde::de::DeserializeOwned>(rt: &Page, src: &str) -> T {
-    decode(aeval_outcome(rt, src, Wait::Promise).await)
+pub async fn aeval_async<T: serde::de::DeserializeOwned>(page: &Page, src: &str) -> T {
+    decode(aeval_outcome(page, src, Wait::Promise).await)
 }
 
-pub async fn arun_async(rt: &Page, src: &str) {
-    aeval_outcome(rt, src, Wait::Promise)
+pub async fn arun_async(page: &Page, src: &str) {
+    aeval_outcome(page, src, Wait::Promise)
         .await
         .expect("eval succeeded");
 }

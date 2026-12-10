@@ -243,7 +243,7 @@ impl HtmxFetchMock {
     }
 
     /// Binds the four `__mini_fm_*` globals `htmx_fetch_mock_bridge.js` expects.
-    pub fn install(&self, rt: &Page) {
+    pub fn install(&self, page: &Page) {
         for (name, f) in [
             (
                 "__mini_fm_register",
@@ -274,7 +274,7 @@ impl HtmxFetchMock {
                 }),
             ),
         ] {
-            super::block_on(rt.register_rust_function(name.to_string(), f))
+            super::block_on(page.register_rust_function(name.to_string(), f))
                 .unwrap_or_else(|e| panic!("{name} bound: {e:?}"));
         }
     }

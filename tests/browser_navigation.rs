@@ -16,8 +16,8 @@ use common::{aeval_async, arun_async};
 
 /// Reads back a value through a promise-resolving eval -- `common::EvalExt` can't be used
 /// here, its `block_on` panics inside an async `tokio::test`.
-async fn eval_str(runtime: &_miniclient::browser::Page, src: &str) -> String {
-    let json = runtime
+async fn eval_str(page: &_miniclient::browser::Page, src: &str) -> String {
+    let json = page
         .eval(format!("{{ {src} }}"), Wait::Promise)
         .await
         .expect("script must not error")

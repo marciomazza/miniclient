@@ -224,12 +224,12 @@ impl FetchBackend for MockFetchBackend {
     }
 }
 
-/// Where [`runtime_with_mock`] puts its page. Not localhost: a localhost page counts as secure,
+/// Where [`page_with_mock`] puts its page. Not localhost: a localhost page counts as secure,
 /// so mixed-content rules would block its fetches to other `http://` hosts.
 pub const APP_URL: &str = "http://app.example.com/";
 
-/// A runtime with the mock as its fetch backend, showing an empty page at [`APP_URL`].
-pub fn runtime_with_mock(mock: &MockFetchBackend) -> Page {
+/// A page with the mock as its fetch backend, showing an empty page at [`APP_URL`].
+pub fn page_with_mock(mock: &MockFetchBackend) -> Page {
     super::block_on(empty_page_at(HashMap::new(), mock, APP_URL))
 }
 
