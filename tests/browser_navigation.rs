@@ -514,7 +514,7 @@ async fn goto_executes_a_module_script_from_a_resource_mount() {
     let mock = MockFetchBackend::new();
     mock.html(
         "http://localhost/",
-        "<script type=\"module\" src=\"http://localhost/ext/entry.js\"></script>",
+        r#"<script type="module" src="http://localhost/ext/entry.js"></script>"#,
     );
     let page = Browser::new(
         HashMap::from([("http://localhost/ext/".into(), dir.clone())]),

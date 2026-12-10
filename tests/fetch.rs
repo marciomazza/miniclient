@@ -233,3 +233,23 @@ fn fetch_keeps_request_headers_when_init_only_sets_body() {
     );
     assert_eq!(mock.last_request().header("x-a"), Some("1"));
 }
+
+#[test]
+fn closing_a_page_aborts_its_fetches_in_flight() {
+    let mock = MockFetchBackend::new();
+    mock.hang("http://api.example.com/slow");
+    let page = page_with_mock(&mock);
+    // Yield so the request reaches the mock before the page closes.
+    page.eval_promise::<String>(
+        r#"
+        fetch('http://api.example.com/slow');
+        new Promise(r => setTimeout(() => r('sent'), 5));"#,
+    );
+    page.close();
+    // The abort runs on the engine thread after close returns.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while mock.aborted().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(mock.aborted().len(), 1);
+}

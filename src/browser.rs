@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
-use url::Url;
 
 use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
 
@@ -170,8 +169,7 @@ impl Browser {
     /// entry. A new page starts with no cookies or storage, like a new browser context. Fails,
     /// closing the page, when its first document cannot load.
     pub async fn new_page(&self, url: &str) -> Result<Page, EvalError> {
-        let first = Url::parse(runtime::BLANK_URL)
-            .expect("BLANK_URL parses")
+        let first = runtime::blank_url()
             .join(url)
             .map_err(|e| EvalError::Other(format!("invalid URL {url}: {e}")))?;
         runtime::clear_site_data();
@@ -187,6 +185,7 @@ impl Browser {
             }
             prebooted
         };
+        let replace_blank = prebooted.is_some();
         let opening = prebooted.unwrap_or_else(|| {
             runtime::open(
                 self.mounts.clone(),
@@ -197,7 +196,7 @@ impl Browser {
         let view = opening.await.unwrap_or_else(|_| Err(closed()))?;
         let page = Page { view };
         // A prebooted page sits at the blank page, which the first document replaces.
-        if self.preboot {
+        if replace_blank {
             page.view
                 .send_navigate(first.as_str(), true)
                 .await
