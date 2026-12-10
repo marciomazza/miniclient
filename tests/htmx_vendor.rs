@@ -126,17 +126,17 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
     ]);
     let mock = HtmxFetchMock::new();
     mock.html_once("http://localhost/", "");
-    let rt = common::block_on(
+    let page = common::block_on(
         Browser::new(mounts, Some(std::sync::Arc::new(mock.clone())), false)
             .new_page("http://localhost/"),
     )
     .expect("the empty page loads");
 
-    load_scripts(&rt, &["http://localhost/vendor/htmx.js"]);
-    rt.run("document.body.innerHTML = '<div id=\"test-playground\"></div>'");
-    rt.run(&harness_js());
-    mock.install(&rt);
-    rt.run(&format!(
+    load_scripts(&page, &["http://localhost/vendor/htmx.js"]);
+    page.run("document.body.innerHTML = '<div id=\"test-playground\"></div>'");
+    page.run(&harness_js());
+    mock.install(&page);
+    page.run(&format!(
         "{}\nvoid 0;",
         read(&format!("{HTMX_TEST_ROOT}/lib/helpers.js"))
     ));
@@ -160,7 +160,7 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
         .filter(|(file, _, _)| *file == stem)
         .map(|(_, suite, name)| format!("{suite}::{name}"))
         .collect();
-    rt.run(&format!(
+    page.run(&format!(
         "globalThis.__unscaledTests = new Set({});\n\
          globalThis.__timerSlackTests = new Set({});\n\
          void 0",
@@ -168,8 +168,8 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
         serde_json::to_string(&timer_slack).expect("timer-slack test names are always JSON-safe"),
     ));
 
-    rt.run(&js);
-    let results: Vec<serde_json::Value> = rt.eval_promise("__runAllTests()");
+    page.run(&js);
+    let results: Vec<serde_json::Value> = page.eval_promise("__runAllTests()");
 
     results
         .into_iter()

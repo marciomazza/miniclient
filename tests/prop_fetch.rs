@@ -1,6 +1,6 @@
 //! Round-trip properties over `fetch()` against `MockFetchBackend`: for arbitrary paths,
 //! statuses, bodies and headers, JS observes exactly what the mock was given. Each `proptest!`
-//! case builds a fresh runtime + mock.
+//! case builds a fresh page + mock.
 
 mod common;
 
@@ -80,8 +80,8 @@ proptest! {
         let url = format!("{URL}/{path_segment}");
         let mock = MockFetchBackend::new();
         mock.text(&url, "ok");
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
-        let result = rt.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
+        let page = common::fetch_mock::page_with_mock(&mock);
+        let result = page.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
         prop_assert_eq!(result, "ok");
     }
 
@@ -91,8 +91,8 @@ proptest! {
         let url = format!("{URL}/search?{query}");
         let mock = MockFetchBackend::new();
         mock.text(&url, "results");
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
-        let result = rt.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
+        let page = common::fetch_mock::page_with_mock(&mock);
+        let result = page.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
         prop_assert_eq!(result, "results");
     }
 
@@ -103,8 +103,8 @@ proptest! {
         let url = format!("{URL}/status");
         let mock = MockFetchBackend::new();
         mock.status(&url, status_code);
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
-        let result = rt.eval_promise::<Value>(&format!(
+        let page = common::fetch_mock::page_with_mock(&mock);
+        let result = page.eval_promise::<Value>(&format!(
             "fetch({url:?}).then(r => ({{ok: r.ok, status: r.status}}))"
         ));
         prop_assert_eq!(result["status"].as_u64(), Some(status_code as u64));
@@ -116,8 +116,8 @@ proptest! {
         let url = format!("{URL}/echo");
         let mock = MockFetchBackend::new();
         mock.text(&url, &body);
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
-        let result = rt.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
+        let page = common::fetch_mock::page_with_mock(&mock);
+        let result = page.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
         prop_assert_eq!(result, body);
     }
 
@@ -129,8 +129,8 @@ proptest! {
         let url = format!("{URL}/binary");
         let mock = MockFetchBackend::new();
         mock.text(&url, &text_body);
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
-        let result = rt.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
+        let page = common::fetch_mock::page_with_mock(&mock);
+        let result = page.eval_promise::<String>(&format!("fetch({url:?}).then(r => r.text())"));
         prop_assert_eq!(result, text_body);
     }
 
@@ -142,8 +142,8 @@ proptest! {
         let expected = json!(data.clone());
         let mock = MockFetchBackend::new();
         mock.json(&url, expected.clone());
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
-        let result = rt.eval_promise::<Value>(&format!("fetch({url:?}).then(r => r.json())"));
+        let page = common::fetch_mock::page_with_mock(&mock);
+        let result = page.eval_promise::<Value>(&format!("fetch({url:?}).then(r => r.json())"));
         prop_assert_eq!(result, expected);
     }
 
@@ -152,9 +152,9 @@ proptest! {
         let url = format!("{URL}/echo");
         let mock = MockFetchBackend::new();
         mock.text(&url, "saved");
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
+        let page = common::fetch_mock::page_with_mock(&mock);
         let body_js = serde_json::to_string(&payload).expect("Value serializes to JSON");
-        let result = rt.eval_promise::<String>(&format!(
+        let result = page.eval_promise::<String>(&format!(
             "fetch({url:?}, {{
                method: 'POST',
                headers: {{'content-type': 'application/json'}},
@@ -174,9 +174,9 @@ proptest! {
         let url = format!("{URL}/headers");
         let mock = MockFetchBackend::new();
         mock.text(&url, "ok");
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
+        let page = common::fetch_mock::page_with_mock(&mock);
         let headers_js = serde_json::to_string(&headers).expect("headers serialize to JSON");
-        rt.eval_promise::<String>(&format!(
+        page.eval_promise::<String>(&format!(
             "fetch({url:?}, {{headers: {headers_js}}}).then(r => r.text())"
         ));
         let request = mock.last_request();
@@ -215,11 +215,11 @@ proptest! {
         headers.push(("access-control-expose-headers", "*"));
         let mock = MockFetchBackend::new();
         mock.reply(&url, 200, &headers, b"ok");
-        let rt = common::fetch_mock::runtime_with_mock(&mock);
+        let page = common::fetch_mock::page_with_mock(&mock);
         for (key, value) in &response_headers {
             // `Headers.get` is case-insensitive per spec; iteration key casing is not, so
             // look each header up individually instead of collecting via `forEach`.
-            let actual = rt.eval_promise::<Option<String>>(&format!(
+            let actual = page.eval_promise::<Option<String>>(&format!(
                 "fetch({url:?}).then(r => r.headers.get({key:?}))"
             ));
             prop_assert_eq!(actual, Some(trim_http_whitespace(value).to_string()));

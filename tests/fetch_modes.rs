@@ -5,7 +5,7 @@
 mod common;
 
 use common::EvalExt;
-use common::fetch_mock::{MockFetchBackend, runtime_with_mock};
+use common::fetch_mock::{MockFetchBackend, page_with_mock};
 use serde_json::Value;
 
 const SAME: &str = "http://app.example.com";
@@ -13,8 +13,8 @@ const OTHER: &str = "http://api.example.com";
 
 /// What `fetch(url, init)` settles to: the response summary, or `rejected:<error name>`.
 fn outcome(mock: &MockFetchBackend, url: &str, init: &str) -> Value {
-    let rt = runtime_with_mock(mock);
-    rt.eval_promise::<Value>(&format!(
+    let page = page_with_mock(mock);
+    page.eval_promise::<Value>(&format!(
         "fetch('{url}', {init}).then(
            r => ({{type: r.type, status: r.status, url: r.url, redirected: r.redirected}}),
            e => 'rejected:' + e.name,
@@ -26,9 +26,9 @@ fn outcome(mock: &MockFetchBackend, url: &str, init: &str) -> Value {
 fn relative_urls_resolve_against_the_page() {
     let mock = MockFetchBackend::new();
     mock.text("http://app.example.com/data", "here");
-    let rt = runtime_with_mock(&mock);
+    let page = page_with_mock(&mock);
     assert_eq!(
-        rt.eval_promise::<String>("fetch('/data').then(r => r.text())"),
+        page.eval_promise::<String>("fetch('/data').then(r => r.text())"),
         "here"
     );
 }
@@ -117,9 +117,9 @@ fn credentials_decide_whether_cookies_travel() {
             ],
             b"",
         );
-        let rt = runtime_with_mock(&mock);
-        rt.run("document.cookie = 'c=1; path=/'");
-        let stored = rt.eval_promise::<String>(&format!(
+        let page = page_with_mock(&mock);
+        page.run("document.cookie = 'c=1; path=/'");
+        let stored = page.eval_promise::<String>(&format!(
             "fetch('{url}', {init}).then(() => document.cookie)"
         ));
         (
@@ -142,8 +142,8 @@ fn credentials_decide_whether_cookies_travel() {
 fn blob_file_and_form_data_bodies_keep_their_bytes() {
     let mock = MockFetchBackend::new();
     mock.text("http://app.example.com/up", "ok");
-    let rt = runtime_with_mock(&mock);
-    rt.eval_promise::<String>(
+    let page = page_with_mock(&mock);
+    page.eval_promise::<String>(
         "fetch('/up', {method: 'POST', body: new Blob(['abc'], {type: 'text/x-t'})}).then(r => r.text())",
     );
     let blob = mock.last_request();
@@ -152,7 +152,7 @@ fn blob_file_and_form_data_bodies_keep_their_bytes() {
         (&b"abc"[..], Some("text/x-t"))
     );
 
-    rt.eval_promise::<String>(
+    page.eval_promise::<String>(
         "(() => { const f = new FormData(); f.append('k', 'v');
            f.append('up', new File(['bytes'], 'f.txt', {type: 'text/plain'}));
            return fetch('/up', {method: 'POST', body: f}).then(r => r.text()); })()",
@@ -177,8 +177,8 @@ fn abort_between_redirect_hops_rejects() {
     let mock = MockFetchBackend::new();
     mock.redirect("http://app.example.com/old", "/slow");
     mock.hang("http://app.example.com/slow");
-    let rt = runtime_with_mock(&mock);
-    let name = rt.eval_promise::<String>(
+    let page = page_with_mock(&mock);
+    let name = page.eval_promise::<String>(
         "(async () => {
            const c = new AbortController();
            const p = fetch('/old', {signal: c.signal}).then(() => 'resolved', e => e.name);
