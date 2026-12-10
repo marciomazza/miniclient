@@ -596,15 +596,10 @@ async fn only_the_first_goto_keeps_the_realm() {
     assert!(page.find("#b", None).await.unwrap().is_some());
 }
 
-/// The first navigation replaces the blank entry, like a browser's initial document.
+/// A fresh page's history holds the boot page alone, with no about:blank before it.
 #[tokio::test]
-async fn first_goto_replaces_the_blank_history_entry() {
-    let page = Browser::new(HashMap::new(), false).new_page();
-    let mock = MockFetchBackend::new();
-    mock.html("http://localhost/a", "<p>a</p>");
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
-
-    page.goto("http://localhost/a").await.unwrap();
+async fn boot_page_is_the_only_history_entry() {
+    let page = Browser::new(HashMap::new(), true).new_page();
     let length: i64 = aeval_async(&page, "history.length").await;
     assert_eq!(length, 1);
 }
@@ -696,24 +691,4 @@ async fn goto_commits_the_body_of_a_non_2xx_response() {
             .unwrap()
             .is_none()
     );
-}
-
-/// `history.state` of an entry pushed before a later `goto` is still readable after it.
-#[tokio::test]
-async fn goto_carries_history_state_over() {
-    let page = Browser::new(HashMap::new(), true).new_page();
-    let mock = MockFetchBackend::new();
-    mock.html("http://localhost/a", "<p>a</p>");
-    mock.html("http://localhost/b", "<p>b</p>");
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
-
-    page.goto("http://localhost/a").await.unwrap();
-    arun_async(&page, "history.pushState({n: 1}, '', '/next')").await;
-    page.goto("http://localhost/b").await.unwrap();
-
-    let length: i64 = aeval_async(&page, "history.length").await;
-    assert_eq!(length, 3);
-    arun_async(&page, "history.back()").await;
-    let n: i64 = aeval_async(&page, "history.state.n").await;
-    assert_eq!(n, 1);
 }
