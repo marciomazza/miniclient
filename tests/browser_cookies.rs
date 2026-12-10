@@ -11,16 +11,15 @@ use std::sync::Arc;
 
 use _miniclient::browser::Browser;
 use common::aeval_async;
-use common::fetch_mock::{MockFetchBackend, open};
+use common::fetch_mock::{BLANK_URL, MockFetchBackend, blank_page, open};
 
 /// `document.cookie` set on one page must reach the `Cookie` request header of a subsequent
 /// same-origin fetch (here, the next `goto()`'s own navigation fetch).
 #[tokio::test]
 async fn document_cookie_reaches_request_cookie_header() {
-    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.html("http://testserver/", "<p id='cookie'></p>");
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
+    let page = blank_page(&mock).await;
 
     page.goto("http://testserver/").await.unwrap();
     common::arun_async(&page, "document.cookie = 'sessionid=abc123; path=/'").await;
@@ -37,8 +36,10 @@ async fn document_cookie_reaches_request_cookie_header() {
 /// Like a new browser context, a new page sees nothing an earlier page stored.
 #[tokio::test]
 async fn a_new_page_starts_without_cookies_or_web_storage() {
-    let browser = Browser::new(HashMap::new(), false);
-    let first = browser.new_page();
+    let mock = MockFetchBackend::new();
+    mock.html(BLANK_URL, "");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false);
+    let first = browser.new_page(BLANK_URL).await.unwrap();
     common::arun_async(
         &first,
         "document.cookie = 'sid=abc'; localStorage.setItem('k', 'v'); \
@@ -47,7 +48,7 @@ async fn a_new_page_starts_without_cookies_or_web_storage() {
     .await;
     drop(first);
 
-    let second = browser.new_page();
+    let second = browser.new_page(BLANK_URL).await.unwrap();
     let left: (String, Option<String>, Option<String>) = aeval_async(
         &second,
         "[document.cookie, localStorage.getItem('k'), sessionStorage.getItem('k')]",
@@ -65,7 +66,6 @@ async fn set_cookie_response_reaches_document_cookie_unless_http_only() {
         ("sessionid=xyz789; Path=/", "sessionid=xyz789"),
         ("sessionid=httponlyval; Path=/; HttpOnly", ""),
     ] {
-        let page = Browser::new(HashMap::new(), false).new_page();
         let mock = MockFetchBackend::new();
         mock.reply(
             "http://testserver/login",
@@ -76,7 +76,7 @@ async fn set_cookie_response_reaches_document_cookie_unless_http_only() {
             ],
             b"<p id='cookie'></p>",
         );
-        page.install_fetch_backend(Arc::new(mock.clone())).await;
+        let page = blank_page(&mock).await;
 
         page.goto("http://testserver/login").await.unwrap();
         let document_cookie: String = aeval_async(&page, "document.cookie").await;
@@ -88,7 +88,6 @@ async fn set_cookie_response_reaches_document_cookie_unless_http_only() {
 /// land the cookie in the jar even though it never appears on the final response's headers.
 #[tokio::test]
 async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
-    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
     mock.reply(
         "http://testserver/login",
@@ -100,7 +99,7 @@ async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
         b"",
     );
     mock.text("http://testserver/echo", "ok");
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
+    let page = blank_page(&mock).await;
 
     page.goto("http://testserver/login").await.unwrap();
     let document_cookie: String = aeval_async(&page, "document.cookie").await;
@@ -117,9 +116,8 @@ async fn cookie_set_on_a_followed_redirect_reaches_the_jar() {
 /// `http://localhost` counts as a secure connection, as in Chrome, so a `Secure` cookie sticks.
 #[tokio::test]
 async fn secure_cookie_sticks_on_http_localhost() {
-    let page = Browser::new(HashMap::new(), false).new_page();
     let mock = MockFetchBackend::new();
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
+    let page = blank_page(&mock).await;
     open(&page, &mock, "<p></p>").await;
     common::arun_async(&page, "document.cookie = 'a=1; Secure'").await;
     let document_cookie: String = aeval_async(&page, "document.cookie").await;

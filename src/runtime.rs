@@ -14,8 +14,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use servo::{
     EventLoopWaker, JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest,
     RenderingContext, Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType,
-    UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
-    WebViewDelegate,
+    UrlRequest, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView,
+    WebViewBuilder, WebViewDelegate,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use url::Url;
@@ -69,13 +69,15 @@ const RUST_CALL_PATH: &str = "/__mini_rust/";
 /// A page that never settles fails the eval instead of hanging the test suite.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
+pub type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
 type ViewId = u64;
 
 enum Command {
     Open {
         mounts: HashMap<String, PathBuf>,
-        reply: std::sync::mpsc::Sender<Handle>,
+        backend: Option<Backend>,
+        url: Option<Url>,
+        reply: oneshot::Sender<Result<Handle, EvalError>>,
     },
     Eval {
         view: ViewId,
@@ -86,12 +88,8 @@ enum Command {
     Navigate {
         view: ViewId,
         url: String,
+        replace: bool,
         reply: oneshot::Sender<EvalOutcome>,
-    },
-    InstallFetchBackend {
-        view: ViewId,
-        backend: Backend,
-        reply: oneshot::Sender<()>,
     },
     RegisterRustFunction {
         view: ViewId,
@@ -277,9 +275,17 @@ fn closed() -> EvalError {
 
 async fn handle(command: Command) {
     match command {
-        Command::Open { mounts, reply } => {
-            let view = open_view(mounts).await;
-            reply.send(Handle { view }).ok();
+        Command::Open {
+            mounts,
+            backend,
+            url,
+            reply,
+        } => {
+            let opened = open_view(mounts, backend, url).await;
+            // Nobody is left to close a page whose opener gave up waiting.
+            if let Err(Ok(handle)) = reply.send(opened) {
+                engine().views.borrow_mut().remove(&handle.view);
+            }
         }
         Command::Eval {
             view: id,
@@ -293,20 +299,11 @@ async fn handle(command: Command) {
         Command::Navigate {
             view: id,
             url,
+            replace,
             reply,
         } => {
-            let outcome = async { view(id)?.navigate(&url).await }.await;
+            let outcome = async { view(id)?.navigate(&url, replace).await }.await;
             reply.send(outcome).ok();
-        }
-        Command::InstallFetchBackend {
-            view: id,
-            backend,
-            reply,
-        } => {
-            if let Ok(view) = view(id) {
-                *view.delegate.backend.borrow_mut() = Some(backend);
-            }
-            reply.send(()).ok();
         }
         Command::RegisterRustFunction {
             view: id,
@@ -341,7 +338,9 @@ async fn handle(command: Command) {
         Command::Shutdown { .. } => unreachable!("the engine loop handles Shutdown itself"),
         Command::Close { view: id, reply } => {
             // Dropping the last `WebView` handle closes it in Servo.
-            engine().views.borrow_mut().remove(&id);
+            if let Some(view) = engine().views.borrow_mut().remove(&id) {
+                view.delegate.closed.notify_waiters();
+            }
             reply.send(()).ok();
         }
     }
@@ -355,34 +354,43 @@ fn json(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
 
-async fn open_view(mounts: HashMap<String, PathBuf>) -> ViewId {
+/// Opens a `WebView` whose first document is `url`, or the blank page when there is none. A
+/// failed first load closes it again.
+async fn open_view(
+    mounts: HashMap<String, PathBuf>,
+    backend: Option<Backend>,
+    url: Option<Url>,
+) -> Result<Handle, EvalError> {
     let engine = engine();
     let delegate = Rc::new_cyclic(|me| Delegate {
         me: me.clone(),
         mounts,
-        backend: RefCell::default(),
+        backend,
         rust_functions: RefCell::default(),
-        boot_load_pending: Cell::new(true),
+        boot_load_pending: Cell::new(url.is_none()),
         loads_completed: Cell::new(0),
-        // The boot load the builder starts.
+        // The first load, which the builder starts.
         loads_expected: Cell::new(1),
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
+        closed: Rc::default(),
     });
     let webview = WebViewBuilder::new(&engine.servo, engine.rendering.clone())
         .delegate(delegate.clone())
         .user_content_manager(engine.user_content.clone())
-        // Opening at BLANK_URL rather than loading it later keeps about:blank out of history.
-        .url(Url::parse(BLANK_URL).expect("BLANK_URL parses"))
+        // Opening at the first URL rather than loading it later keeps about:blank out of
+        // history.
+        .url(url.unwrap_or_else(|| Url::parse(BLANK_URL).expect("BLANK_URL parses")))
         .build();
     let view = Rc::new(View { webview, delegate });
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
-    if let Err(e) = view.settle_loads().await {
-        panic!("the blank page did not load: {e:?}");
+    if let Err(e) = view.finish_navigation().await {
+        engine.views.borrow_mut().remove(&id);
+        return Err(e);
     }
-    id
+    Ok(Handle { view: id })
 }
 
 struct View {
@@ -507,7 +515,7 @@ impl View {
         .await
     }
 
-    async fn navigate(&self, url: &str) -> EvalOutcome {
+    async fn navigate(&self, url: &str, replace: bool) -> EvalOutcome {
         let base = self.webview.url();
         let url = match base.as_ref() {
             Some(base) => base.join(url),
@@ -517,11 +525,19 @@ impl View {
         self.settle_loads().await?;
         self.delegate.navigation_error.take();
         self.delegate.expect_load();
-        self.webview.load(url);
+        let request = UrlRequest::new(url);
+        self.webview
+            .load_request(if replace { request.replace() } else { request });
+        self.finish_navigation().await?;
+        Ok(None)
+    }
+
+    /// Waits for the navigation under way to settle, failing if its document load failed.
+    async fn finish_navigation(&self) -> Result<(), EvalError> {
         self.settle().await?;
         match self.delegate.navigation_error.take() {
             Some(error) => Err(EvalError::Other(error)),
-            None => Ok(None),
+            None => Ok(()),
         }
     }
 }
@@ -532,7 +548,7 @@ struct Delegate {
     /// Itself, for the fetch tasks that outlive a `load_web_resource` call.
     me: Weak<Delegate>,
     mounts: HashMap<String, PathBuf>,
-    backend: RefCell<Option<Backend>>,
+    backend: Option<Backend>,
     rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
     boot_load_pending: Cell<bool>,
     loads_completed: Cell<u64>,
@@ -540,6 +556,8 @@ struct Delegate {
     /// Why the last main-frame load failed, for `navigate` to raise.
     navigation_error: RefCell<Option<String>>,
     next_request: Cell<u64>,
+    /// Wakes the page's fetches in flight when it closes, so none outlives it.
+    closed: Rc<Notify>,
 }
 
 impl Delegate {
@@ -573,7 +591,7 @@ impl WebViewDelegate for Delegate {
         if let Some(reply) = mounted(&self.mounts, &url) {
             return respond(load, &url, reply);
         }
-        let Some(backend) = self.backend.borrow().clone() else {
+        let Some(backend) = self.backend.clone() else {
             // Never the live network: a page without a backend reaches mounts only.
             return self.fail(load, &url, "no fetch backend installed".into());
         };
@@ -588,11 +606,18 @@ impl WebViewDelegate for Delegate {
             body: request.body.clone(),
         };
         let delegate = self.me.clone();
+        let closed = self.closed.clone();
         tokio::task::spawn_local(async move {
             let id = request.id.clone();
+            let gone = async {
+                tokio::select! {
+                    () = load.cancelled() => {}
+                    () = closed.notified() => {}
+                }
+            };
             let outcome = tokio::select! {
                 outcome = backend.fetch(request) => outcome,
-                () = load.cancelled() => {
+                () = gone => {
                     if let Err(error) = backend.abort(&id) {
                         eprintln!("[mini] aborting {url}: {error}");
                     }
@@ -791,11 +816,21 @@ pub(crate) struct Handle {
     view: ViewId,
 }
 
-/// Starts opening a `WebView` at [`BLANK_URL`]; its handle arrives once it has booted. Nothing
-/// closes it on drop: that is the job of whoever owns the page, see [`close`].
-pub(crate) fn open(mounts: HashMap<String, PathBuf>) -> std::sync::mpsc::Receiver<Handle> {
-    let (reply, rx) = std::sync::mpsc::channel();
-    send(Command::Open { mounts, reply });
+/// Starts opening a `WebView` at `url`, or at [`BLANK_URL`] without one; its handle arrives
+/// once the first document has settled. Nothing closes it on drop: that is the job of whoever
+/// owns the page, see [`close`]. Dropping the receiver before the handle arrives closes it.
+pub(crate) fn open(
+    mounts: HashMap<String, PathBuf>,
+    backend: Option<Backend>,
+    url: Option<Url>,
+) -> oneshot::Receiver<Result<Handle, EvalError>> {
+    let (reply, rx) = oneshot::channel();
+    send(Command::Open {
+        mounts,
+        backend,
+        url,
+        reply,
+    });
     rx
 }
 
@@ -812,11 +847,13 @@ impl Handle {
     }
 
     /// Loads `url`, resolved against the current document, and waits for the page to settle.
-    pub(crate) fn send_navigate(&self, url: &str) -> oneshot::Receiver<EvalOutcome> {
+    /// `replace` swaps the current history entry for it instead of pushing one.
+    pub(crate) fn send_navigate(&self, url: &str, replace: bool) -> oneshot::Receiver<EvalOutcome> {
         let (reply, rx) = oneshot::channel();
         send(Command::Navigate {
             view: self.view,
             url: url.to_string(),
+            replace,
             reply,
         });
         rx
@@ -833,17 +870,6 @@ impl Handle {
             view: self.view,
             name,
             callable,
-            reply,
-        });
-        rx
-    }
-
-    /// Sends every later request of this page to `backend`.
-    pub(crate) fn send_install_fetch_backend(&self, backend: Backend) -> oneshot::Receiver<()> {
-        let (reply, rx) = oneshot::channel();
-        send(Command::InstallFetchBackend {
-            view: self.view,
-            backend,
             reply,
         });
         rx
@@ -880,7 +906,10 @@ mod tests {
     // cleared timer must not keep a settle waiting.
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
-        let rt = open(HashMap::new()).recv().unwrap();
+        let rt = open(HashMap::new(), None, None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
         rt.send_eval(
             "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
             Wait::None,
@@ -900,7 +929,10 @@ mod tests {
 
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
-        let rt = open(HashMap::new()).recv().unwrap();
+        let rt = open(HashMap::new(), None, None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
         rt.send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
             .blocking_recv()
             .expect("channel must not drop")

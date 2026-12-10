@@ -1,6 +1,6 @@
 from wsgiref.types import StartResponse, WSGIEnvironment
 
-from miniclient.browser import AsyncPage, Browser
+from miniclient.browser import AsyncBrowser
 from miniclient.wsgi import WSGITransport
 
 
@@ -18,12 +18,11 @@ async def test_cookie_survives_auto_followed_redirect() -> None:
         start_response("200 OK", [("Content-Type", "text/html")])
         return [body]
 
-    page = AsyncPage(Browser(httpx_transport=WSGITransport(app=_app)))
-    try:
-        await page.goto("http://testserver/echo")
+    async with (
+        AsyncBrowser(httpx_transport=WSGITransport(app=_app)) as browser,
+        await browser.new_page("http://testserver/echo") as page,
+    ):
         await page.eval("document.cookie = 'sessionid=abc123; path=/'")
 
         result = await page.eval("fetch('/submit', {method: 'POST'}).then(r => r.text())")
         assert "sessionid=abc123" in result
-    finally:
-        page.close()

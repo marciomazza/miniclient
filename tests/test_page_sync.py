@@ -1,36 +1,10 @@
 import gc
-from collections.abc import Iterator
 
 import pytest
 from conftest import HTMX_SCRIPT_TAG
 from pytest_httpx2 import HTTPXMock
 
-from miniclient.browser import Browser, Element, Page
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def page(browser: Browser) -> Iterator[Page]:
-    """A fresh Page, closed automatically unless the test closes it first."""
-    b = Page(browser)
-    try:
-        yield b
-    finally:
-        b.close()
-
-
-@pytest.fixture
-def htmx_page(htmx_browser: Browser) -> Iterator[Page]:
-    """A fresh Page from `htmx_browser`, closed automatically unless the test closes it first."""
-    b = Page(htmx_browser)
-    try:
-        yield b
-    finally:
-        b.close()
-
+from miniclient.browser import Browser, Element
 
 # ---------------------------------------------------------------------------
 # Bridge relays calls/results correctly.
@@ -45,7 +19,7 @@ def htmx_page(htmx_browser: Browser) -> Iterator[Page]:
 # ---------------------------------------------------------------------------
 
 
-def test_marshalling_smoke(page: Page, httpx_mock: HTTPXMock) -> None:
+def test_marshalling_smoke(browser: Browser, httpx_mock: HTTPXMock) -> None:
     """Marshalling smoke test only: goto/find/find_all/attr/parent/fill each return the right
     Python shape (Element | None, list[Element], str | None) across the pyo3 boundary. The
     query/mutation behavior itself is already covered natively by tests/browser_queries.rs and
@@ -54,7 +28,7 @@ def test_marshalling_smoke(page: Page, httpx_mock: HTTPXMock) -> None:
         url="http://localhost/page",
         html="<span id='s' data-x='1'>ok</span><input id='inp' value='old'><ul><li>a</li></ul>",
     )
-    page.goto("http://localhost/page")
+    page = browser.new_page("http://localhost/page")
 
     el = page.find("#s")
     assert isinstance(el, Element)
@@ -70,7 +44,7 @@ def test_marshalling_smoke(page: Page, httpx_mock: HTTPXMock) -> None:
     assert [i.text for i in page.find_all("li")] == ["a"]
 
 
-def test_click_and_form_submit_via_htmx(htmx_page: Page, httpx_mock: HTTPXMock) -> None:
+def test_click_and_form_submit_via_htmx(htmx_browser: Browser, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url="http://localhost/click-target", text="<b>clicked</b>")
     httpx_mock.add_response(url="http://localhost/form-action", text="<p>submitted</p>")
     httpx_mock.add_response(
@@ -87,7 +61,7 @@ def test_click_and_form_submit_via_htmx(htmx_page: Page, httpx_mock: HTTPXMock) 
         <div id="result"></div>
     """,
     )
-    htmx_page.goto("http://localhost/page")
+    htmx_page = htmx_browser.new_page("http://localhost/page")
     btn = htmx_page.find("button")
     assert btn is not None
     btn.click()
@@ -108,8 +82,7 @@ def test_click_and_form_submit_via_htmx(htmx_page: Page, httpx_mock: HTTPXMock) 
 
 def test_page_context_manager_closes(browser: Browser, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url="http://localhost/", html="<p>hi</p>")
-    with Page(browser) as b:
-        b.goto("http://localhost/")
+    with browser.new_page("http://localhost/") as b:
         assert b.find("p") is not None
     assert b._closed
 
@@ -129,8 +102,7 @@ def test_gc_regression_held_element(browser: Browser, httpx_mock: HTTPXMock) -> 
     # Element kept alive past Page.close() must not raise when
     # it's eventually garbage collected.
     httpx_mock.add_response(url="http://localhost/", html="<button id='x'>hi</button>")
-    with Page(browser) as b:
-        b.goto("http://localhost/")
+    with browser.new_page("http://localhost/") as b:
         el = b.find("#x")
         assert el is not None
     del el
@@ -141,8 +113,7 @@ def test_gc_regression_never_closed(browser: Browser, httpx_mock: HTTPXMock) -> 
     # A Page that is never explicitly closed must still clean up silently
     # via __del__ when it's dropped.
     httpx_mock.add_response(url="http://localhost/", html="<button id='x'>hi</button>")
-    b = Page(browser)
-    b.goto("http://localhost/")
+    b = browser.new_page("http://localhost/")
     el = b.find("#x")
     assert el is not None
     el.click()
@@ -150,18 +121,18 @@ def test_gc_regression_never_closed(browser: Browser, httpx_mock: HTTPXMock) -> 
     gc.collect()
 
 
-async def test_page_rejects_running_event_loop(browser: Browser) -> None:
-    # Page drives its own event loop on the caller's thread; it can't nest
+async def test_browser_rejects_running_event_loop() -> None:
+    # Browser drives its own event loop on the caller's thread; it can't nest
     # inside one that's already running (e.g. this test coroutine's own loop).
     with pytest.raises(RuntimeError, match="running event loop"):
-        Page(browser)
+        Browser()
 
 
-def test_goto_after_hash_change_does_not_hang(page: Page, httpx_mock: HTTPXMock) -> None:
+def test_goto_after_hash_change_does_not_hang(browser: Browser, httpx_mock: HTTPXMock) -> None:
     """The hash change queues a timer; goto()'s timer sweep must not leave it counted as live."""
     for path in ("/a", "/b"):
         httpx_mock.add_response(url=f"http://localhost{path}", html=f"<p>{path}</p>")
-    page.goto("http://localhost/a")
+    page = browser.new_page("http://localhost/a")
     page.eval("location.hash = '#x'")
     page.goto("http://localhost/b")
     assert page.eval("location.href") == "http://localhost/b"

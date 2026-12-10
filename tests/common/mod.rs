@@ -9,13 +9,20 @@ pub mod htmx_fetch_mock;
 
 use std::collections::HashMap;
 
-pub use _miniclient::browser::{Browser, Page};
+pub use _miniclient::browser::Page;
 use _miniclient::runtime::{EvalError, EvalOutcome, Wait};
 
-/// No fetch backend: only resource mounts answer requests, but the blank page
-/// is loaded and scriptable from construction.
+/// A page at an empty document, its fetch backend a mock with no other route.
 pub fn runtime() -> Page {
-    Browser::new(HashMap::new(), false).new_page()
+    mounted_runtime(HashMap::new())
+}
+
+/// Like [`runtime`], with `mounts` served ahead of the mock.
+pub fn mounted_runtime(mounts: HashMap<String, std::path::PathBuf>) -> Page {
+    block_on(fetch_mock::blank_page_with_mounts(
+        mounts,
+        &fetch_mock::MockFetchBackend::new(),
+    ))
 }
 
 /// Drives a page future from a plain `#[test]`; inside a `#[tokio::test]`, `.await` it instead.

@@ -12,18 +12,19 @@ If the page includes htmx, it runs normally and htmx requests are awaited automa
 
 ## Creating a page
 
-Every page comes from a `Browser`:
+Every page comes from a `Browser`, opened at the URL of its first document:
 
 ```python
-from miniclient.browser import Browser, Page
+from miniclient.browser import Browser
 
 browser = Browser()
-page = Page(browser)
+page = browser.new_page("http://localhost/")
 ...
 page.close()
 ```
 
-`Page` can also be used as a context manager (`with Page(browser) as page:`) to close it on exit.
+`Page` can also be used as a context manager (`with browser.new_page(url) as page:`) to close it
+on exit.
 
 `Browser(...)` accepts:
 
@@ -31,35 +32,39 @@ page.close()
   without an HTTP server (see below).
 - `mounts` — a `dict[str, Path]` mapping a URL prefix to a local directory, so `<script>` tags can
   load local files (e.g. htmx itself or a bundle) without going through an HTTP request.
-- `preboot` — `True` by default. `False` skips the background boot: each page boots its runtime
-  when created, which is slower but holds one page less in memory.
+- `preboot` — `True` by default. `False` skips the background boot: each page is created when
+  opened, which is slower but holds one page less in memory.
 
-The `Browser` boots the next page's runtime in the background, so creating a page per test is
-nearly free. Pages are independent (own DOM, event loop and httpx client), except for cookies:
-every page shares one cookie jar. The `Browser` needs no closing: drop it when you are done. To
-add helpers, subclass `Page` and create it the same way. With pytest:
+The `Browser` boots the next page in the background, so opening a page per test is nearly free.
+Pages have their own DOM, but share the `Browser`'s httpx client and one cookie jar. `close()` the
+`Browser` (or use it as a context manager) to close its httpx client. With pytest:
 
 ```python
 @pytest.fixture(scope="session")
 def browser():
-    return Browser(httpx_transport=WSGITransport(app=app))
+    with Browser(httpx_transport=WSGITransport(app=app)) as browser:
+        yield browser
 
-@pytest.fixture
-def page(browser):
-    with Page(browser) as page:
-        yield page
+def test_home(browser):
+    with browser.new_page("http://localhost/") as page:
+        ...
 ```
 
 ### Async
 
-An `AsyncPage` with the same constructor is available for async codebases:
+`AsyncBrowser` takes the same arguments, and its `new_page()` is a coroutine:
 
 ```python
-from miniclient.browser import AsyncPage, Browser
+from miniclient.browser import AsyncBrowser
 
-async with AsyncPage(Browser()) as page:
+async with AsyncBrowser() as browser, await browser.new_page("http://localhost/") as page:
     ...
 ```
+
+Every page's requests run on the event loop the `AsyncBrowser` was created in, so an ASGI app
+reached through `httpx_transport` sees the loop its fixtures set up. Create it in the loop the
+pages are used from: with pytest-asyncio, a session-scoped `AsyncBrowser` needs a session-scoped
+loop (`loop_scope="session"`), while a function-scoped one fits the default per-test loop.
 
 ## Testing a WSGI/ASGI app in-process
 
@@ -72,7 +77,7 @@ _(and [`htmx.min.js`](https://four.htmx.org/docs#download) in the folder `"path/
 ```python
 from pathlib import Path
 
-from miniclient.browser import Browser, Page
+from miniclient.browser import Browser
 from miniclient.wsgi import WSGITransport
 from nanodjango import Django
 
@@ -100,8 +105,7 @@ browser = Browser(
     httpx_transport=WSGITransport(app=app.wsgi),
     mounts={"http://localhost/static/": Path("path/to/htmx/dist")},
 )
-with Page(browser) as page:
-    page.goto("/")
+with browser.new_page("/") as page:
     page.find("button").click()
     print(page.find("#result").text)  # prints "Hello from Django!"
 ```
@@ -111,13 +115,13 @@ For an ASGI app instead, pass an `httpx2.ASGITransport(app=app.asgi)` — see
 
 ## Loading external scripts via `mounts`
 
-Serve local files through `mounts` so a `<script>` tag can load them without a real server:
+Serve local files through `mounts` so a page and its `<script>` tags load them without a real
+server:
 
 ```python
-page = Page(Browser(mounts={"http://localhost/ext/": tmp_path}))
-page.eval(
-    'document.head.innerHTML = \'<script src="http://localhost/ext/external-script.js"></script>\''
-)
+(tmp_path / "index.html").write_text('<script src="external-script.js"></script>')
+browser = Browser(mounts={"http://localhost/ext/": tmp_path})
+page = browser.new_page("http://localhost/ext/index.html")
 ```
 
 ## Loading pages
@@ -129,12 +133,12 @@ Load a page through a real request, as a browser would:
 page.goto("http://localhost/page")
 ```
 
-A new page starts blank at `http://localhost/`. Its first `goto()` reuses that page's JavaScript
-realm instead of booting another, so anything `eval()` defined on `window` before it (globals,
-listeners) is still there afterwards; every later `goto()` starts a fresh realm. Cookies carry
-over either way.
+`new_page(url)` loads its first document the same way, and that document is the page's only
+history entry, as in a new browser tab. A relative `url` resolves against `http://localhost/`.
+Every `goto()` starts a fresh JavaScript realm; cookies and history carry over.
 
-Like Playwright's, `goto()` raises `JavaScriptError` when the request itself fails (connection
+`new_page()` raises when its first document fails to load, closing the page. Like Playwright's,
+`goto()` raises `JavaScriptError` when the request itself fails (connection
 refused, unknown host), and returns normally for any HTTP status. The page is then left on an
 error document holding a `data-mini-navigation-error` element. A navigation the page starts (a
 link, a form submit) never raises: it lands on that same error document.
@@ -235,7 +239,7 @@ On an `AsyncPage`, `eval()` (on the page and on elements) is a coroutine: `await
 awaits the result when the JavaScript returns a promise:
 
 ```python
-async with AsyncPage(browser) as page:
+async with await browser.new_page("http://localhost/") as page:
     title = await page.eval("document.title")
     status = await page.eval("fetch('/api/status').then(r => r.json())")
     data = await page.find("#panel").eval("this.loadData()")  # returns a promise

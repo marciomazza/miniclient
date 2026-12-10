@@ -13,7 +13,7 @@ import httpx2 as httpx
 from playwright.async_api import Page, Request
 from pydantic import BaseModel, field_validator
 
-from miniclient.browser import AsyncPage, Browser
+from miniclient.browser import AsyncBrowser, AsyncPage
 from miniclient.wsgi import WSGITransport
 
 _KEEP_REQUEST_HEADERS = {"content-type"}
@@ -118,7 +118,7 @@ class _CapturingTransport(httpx.AsyncBaseTransport):
 class CrossCheck:
     def __init__(
         self,
-        client: AsyncPage,
+        browser: AsyncBrowser,
         page: Page,
         server: HTTPServer,
         port: int,
@@ -128,7 +128,9 @@ class CrossCheck:
         self.client_talk = client_talk
         self.page_talk = Talk()
         self._page_raw_request: Request | None = None
-        self._client = client
+        self._browser = browser
+        # Opened by the first `goto`, at the URL it is given.
+        self._opened: AsyncPage | None = None
         self._page = page
         self._server = server
         self._port = port
@@ -148,13 +150,13 @@ class CrossCheck:
 
         client_talk = Talk()
         capturing_transport = _CapturingTransport(WSGITransport(_wrapped_wsgi), client_talk)
-        client = AsyncPage(Browser(httpx_transport=capturing_transport))
+        browser = AsyncBrowser(httpx_transport=capturing_transport)
 
         server = make_server("127.0.0.1", 0, _wrapped_wsgi, handler_class=_SilentHandler)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-        cc = cls(client, page, server, port, client_talk, mode=mode)
+        cc = cls(browser, page, server, port, client_talk, mode=mode)
         page.on("request", cc._hook_request_page)
         page.on("response", cc._hook_response_page)
         return cc
@@ -213,9 +215,20 @@ class CrossCheck:
 
     # --- navigation / interaction ---
 
+    @property
+    def _client(self) -> AsyncPage:
+        assert self._opened is not None, "goto() opens mini's page"
+        return self._opened
+
+    async def _client_goto(self, url: str) -> None:
+        if self._opened is None:
+            self._opened = await self._browser.new_page(url)
+        else:
+            await self._opened.goto(url)
+
     async def goto(self, path: str) -> None:
         await asyncio.gather(
-            self._client.goto(f"http://testserver{path}"),
+            self._client_goto(f"http://testserver{path}"),
             self._page.goto(self._server_url(path), wait_until="domcontentloaded"),
         )
         await self.assert_same_dom()
@@ -295,4 +308,6 @@ class CrossCheck:
         self._page.remove_listener("request", self._hook_request_page)
         self._page.remove_listener("response", self._hook_response_page)
         self._server.shutdown()
-        await self._client.aclose()
+        if self._opened is not None:
+            self._opened.close()
+        await self._browser.aclose()

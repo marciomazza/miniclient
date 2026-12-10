@@ -62,37 +62,74 @@ fn block_on<T: Send>(
         .map_err(|e| to_pyerr(py, e))
 }
 
-/// Thin pyo3 wrapper around [`browser::Browser`]. `subclass` lets the Python `Browser` keep the
-/// httpx transport its Pages' clients use.
+/// Thin pyo3 wrapper around [`browser::Browser`]. `subclass` lets the Python `AsyncBrowser`
+/// keep the httpx client its fetch callables use.
 #[pyclass(module = "miniclient._miniclient", subclass)]
 struct Browser(browser::Browser);
 
 #[pymethods]
 impl Browser {
+    /// `fetch` must be a coroutine function: every page's requests await it on `event_loop`,
+    /// and `fetch_abort` cancels one by id. `op_fetch_hop`'s bridge captures the caller's
+    /// context along with the loop.
     #[new]
-    #[pyo3(signature = (httpx_transport=None, mounts=None, preboot=true))]
+    #[pyo3(signature = (fetch, fetch_abort, event_loop, mounts=None, preboot=true))]
     fn new(
-        httpx_transport: Option<Py<PyAny>>,
+        py: Python<'_>,
+        fetch: Py<PyAny>,
+        fetch_abort: Py<PyAny>,
+        event_loop: Bound<'_, PyAny>,
         mounts: Option<HashMap<String, PathBuf>>,
         preboot: bool,
-    ) -> Self {
-        let _ = httpx_transport;
-        Self(browser::Browser::new(mounts.unwrap_or_default(), preboot))
+    ) -> PyResult<Self> {
+        let fetch_locals = pyo3_async_runtimes::TaskLocals::new(event_loop).copy_context(py)?;
+        let backend = ops::PythonFetchBackend {
+            fetch,
+            fetch_locals,
+            fetch_abort,
+        };
+        Ok(Self(browser::Browser::new(
+            mounts.unwrap_or_default(),
+            Some(std::sync::Arc::new(backend)),
+            preboot,
+        )))
+    }
+
+    /// Open a page at `url`, its first document fetched like `goto`'s.
+    async fn new_page(&self, url: String) -> PyResult<Page> {
+        let page = self.0.new_page(&url).await;
+        Python::attach(|py| page.map(Page).map_err(|e| to_pyerr(py, e)))
     }
 }
 
 /// Thin pyo3 wrapper around [`browser::Page`], delegating every ergonomic method straight to
 /// it. JS values cross as JSON in both directions: `undefined` and `null` both arrive as
-/// `None`, and anything JSON cannot carry raises. `subclass` lets the Python facade's
-/// `AsyncPage` extend this directly instead of wrapping an instance of it.
-#[pyclass(module = "miniclient._miniclient", subclass)]
+/// `None`, and anything JSON cannot carry raises. The Python facade exports it as `AsyncPage`.
+#[pyclass(module = "miniclient._miniclient")]
 struct Page(browser::Page);
 
 #[pymethods]
 impl Page {
-    #[new]
-    fn new(py: Python<'_>, browser: &Browser) -> Self {
-        Self(py.detach(|| browser.0.new_page()))
+    /// The current document URL (`location.href`).
+    async fn url(&self) -> PyResult<Py<PyAny>> {
+        let outcome = self.0.eval("location.href".into(), Wait::None).await;
+        Python::attach(|py| to_python(py, outcome))
+    }
+
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __exit__(&self, py: Python<'_>, _exc: Py<PyAny>, _value: Py<PyAny>, _tb: Py<PyAny>) {
+        self.close(py);
+    }
+
+    async fn __aenter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    async fn __aexit__(&self, _exc: Py<PyAny>, _value: Py<PyAny>, _tb: Py<PyAny>) {
+        self.0.close();
     }
 
     /// Evaluate `source` as a top-level script, `this` bound to `globalThis` by the isolate's
@@ -141,28 +178,6 @@ impl Page {
     /// fetch backend or finish an in-flight fetch -- holding the GIL here could deadlock.
     fn close(&self, py: Python<'_>) {
         py.detach(|| self.0.close());
-    }
-
-    /// Installs the fetch callables `op_fetch_hop` and `op_fetch_abort` dispatch to. `fetch`
-    /// must be a coroutine function -- `op_fetch_hop` bridges to it via `TaskLocals` captured from
-    /// the caller's own running event loop, so this must be called from inside one. Safe to call
-    /// any time before JS first reaches one of those ops (see `install_fetch_backend`).
-    fn install_host_ops(
-        &self,
-        py: Python<'_>,
-        fetch: Py<PyAny>,
-        fetch_abort: Py<PyAny>,
-    ) -> PyResult<()> {
-        let fetch_locals =
-            pyo3_async_runtimes::TaskLocals::with_running_loop(py)?.copy_context(py)?;
-        let backend = ops::PythonFetchBackend {
-            fetch,
-            fetch_locals,
-            fetch_abort,
-        };
-        let install = self.0.install_fetch_backend(std::sync::Arc::new(backend));
-        py.detach(|| pyo3_async_runtimes::tokio::get_runtime().block_on(install));
-        Ok(())
     }
 }
 

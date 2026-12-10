@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use _miniclient::browser::Page;
+use _miniclient::browser::{Browser, Page};
 use _miniclient::ops::{FetchBackend, FetchRequest, FetchResponse};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -228,15 +228,41 @@ impl FetchBackend for MockFetchBackend {
 /// so mixed-content rules would block its fetches to other `http://` hosts.
 pub const APP_URL: &str = "http://app.example.com/";
 
-/// A runtime with the mock installed as its fetch backend, showing an empty page at [`APP_URL`].
+/// A runtime with the mock as its fetch backend, showing an empty page at [`APP_URL`].
 pub fn runtime_with_mock(mock: &MockFetchBackend) -> Page {
-    let rt = super::runtime();
-    super::block_on(rt.install_fetch_backend(Arc::new(mock.clone())));
-    mock.html(APP_URL, "");
-    super::block_on(rt.goto(APP_URL)).expect("the page loads");
+    super::block_on(empty_page_at(HashMap::new(), mock, APP_URL))
+}
+
+/// Where [`blank_page`] starts: away from the URLs tests route, so it never shadows one.
+pub const BLANK_URL: &str = "http://localhost/blank";
+
+/// A page whose fetch backend is `mock`, at an empty document, for tests where how the page got
+/// its first document does not matter.
+pub async fn blank_page(mock: &MockFetchBackend) -> Page {
+    empty_page_at(HashMap::new(), mock, BLANK_URL).await
+}
+
+/// Like [`blank_page`], with `mounts` served ahead of the mock.
+pub async fn blank_page_with_mounts(
+    mounts: HashMap<String, std::path::PathBuf>,
+    mock: &MockFetchBackend,
+) -> Page {
+    empty_page_at(mounts, mock, BLANK_URL).await
+}
+
+async fn empty_page_at(
+    mounts: HashMap<String, std::path::PathBuf>,
+    mock: &MockFetchBackend,
+    url: &str,
+) -> Page {
+    mock.html(url, "");
+    let page = Browser::new(mounts, Some(Arc::new(mock.clone())), false)
+        .new_page(url)
+        .await
+        .expect("the empty page loads");
     // Tests count the requests their page makes, not the one that loaded it.
     mock.0.requests.lock().expect("mock lock poisoned").clear();
-    rt
+    page
 }
 
 /// Where [`open`] serves its document: the blank page's own URL, so relative URLs in `html`

@@ -2,7 +2,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from wsgiref.types import StartResponse, WSGIEnvironment
 
-from miniclient.browser import AsyncPage, Browser
+from miniclient.browser import AsyncBrowser
 from miniclient.wsgi import WSGITransport
 
 # Exercises the WSGITransport adapter itself (WSGI app -> httpx), not generic fetch-backend-to-
@@ -16,14 +16,13 @@ def _app(environ: WSGIEnvironment, start_response: StartResponse):
 
 
 async def test_goto_via_wsgi_transport() -> None:
-    page = AsyncPage(Browser(httpx_transport=WSGITransport(app=_app)))
-    try:
-        await page.goto("http://testserver/")
+    async with (
+        AsyncBrowser(httpx_transport=WSGITransport(app=_app)) as browser,
+        await browser.new_page("http://testserver/") as page,
+    ):
         el = page.find("#msg")
         assert el is not None
         assert el.text == "hello from wsgi"
-    finally:
-        page.close()
 
 
 async def test_wsgi_body_is_read_and_closed_on_the_executor() -> None:
@@ -45,11 +44,12 @@ async def test_wsgi_body_is_read_and_closed_on_the_executor() -> None:
         start_response("200 OK", [("Content-Type", "text/html")])
         return Body()
 
-    page = AsyncPage(Browser(httpx_transport=WSGITransport(app=app, executor=executor)))
     try:
-        await page.goto("http://testserver/")
-        assert page.find("#msg") is not None
-        assert seen == [("iter", app_thread), ("close", app_thread)]
+        async with (
+            AsyncBrowser(httpx_transport=WSGITransport(app=app, executor=executor)) as browser,
+            await browser.new_page("http://testserver/") as page,
+        ):
+            assert page.find("#msg") is not None
+            assert seen == [("iter", app_thread), ("close", app_thread)]
     finally:
-        page.close()
         executor.shutdown()

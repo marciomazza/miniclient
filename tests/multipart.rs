@@ -2,7 +2,6 @@ mod common;
 
 use std::collections::HashMap;
 
-use _miniclient::browser::Browser;
 use common::{EvalExt, load_scripts};
 
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
@@ -33,7 +32,7 @@ fn hx_multipart_parses_chunked_straddled_boundaries() {
     // markers straddle chunk edges and chunks arrive after the parser's first read(). Every part
     // must come through whole and in order.
     let mounts = HashMap::from([("http://localhost/vendor/".into(), VENDOR_HTMX_SRC.into())]);
-    let rt = Browser::new(mounts, false).new_page();
+    let rt = common::mounted_runtime(mounts);
     load_scripts(
         &rt,
         &[

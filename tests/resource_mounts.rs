@@ -8,18 +8,17 @@ use std::collections::HashMap;
 
 use common::{EvalExt, load_scripts};
 
-use _miniclient::browser::{Browser, Page};
+use _miniclient::browser::Page;
 
 #[test]
 fn script_with_external_file_src_executed() {
     let dir = std::env::temp_dir().join(format!("miniclient-ext-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("external-script.js"), b"window.__ran = 1;").unwrap();
-    let rt = Browser::new(
-        HashMap::from([("http://localhost/ext/".into(), dir.clone())]),
-        false,
-    )
-    .new_page();
+    let rt = common::mounted_runtime(HashMap::from([(
+        "http://localhost/ext/".into(),
+        dir.clone(),
+    )]));
     load_scripts(&rt, &["http://localhost/ext/external-script.js"]);
     let ran = rt.eval_as::<bool>("window.__ran === 1");
     std::fs::remove_dir_all(&dir).ok();
@@ -35,11 +34,7 @@ fn runtime_with_mounted_file(name: &str, contents: &str) -> Page {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), contents.as_bytes()).unwrap();
-    Browser::new(
-        HashMap::from([("http://localhost/ext/".into(), dir)]),
-        false,
-    )
-    .new_page()
+    common::mounted_runtime(HashMap::from([("http://localhost/ext/".into(), dir)]))
 }
 
 fn mounted_fetch_status(rt: &Page, path: &str) -> u16 {
@@ -87,11 +82,7 @@ fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Page {
             (prefix.to_string(), dir)
         })
         .collect();
-    let rt = Browser::new(entries, false).new_page();
-    common::block_on(rt.install_fetch_backend(std::sync::Arc::new(
-        common::fetch_mock::MockFetchBackend::new(),
-    )));
-    rt
+    common::mounted_runtime(entries)
 }
 
 fn fetch_status(rt: &Page, url: &str) -> u16 {
