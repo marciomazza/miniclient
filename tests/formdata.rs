@@ -18,7 +18,7 @@ fn form_pairs(rt: &Page, html: &str) -> Pairs {
           [...new FormData(form).entries()];
         "#
     );
-    rt.eval::<Pairs>(&js)
+    rt.eval_as::<Pairs>(&js)
 }
 
 /// Run `js` against a fresh FormData `fd`, return the resulting `(name, value)` entries.
@@ -30,7 +30,7 @@ fn set_pairs(rt: &Page, js: &str) -> Pairs {
           [...fd.entries()];
         "#
     );
-    rt.eval::<Pairs>(&js)
+    rt.eval_as::<Pairs>(&js)
 }
 
 /// Compare collected `(name, value)` entries against `&str` literal pairs.
@@ -162,7 +162,7 @@ fn urlsearchparams_from_formdata() {
               new URLSearchParams(new FormData(form)).toString();
             "#
         );
-        assert_eq!(rt.eval::<String>(&js), expected, "{html}");
+        assert_eq!(rt.eval_as::<String>(&js), expected, "{html}");
     }
 }
 

@@ -230,17 +230,10 @@ pub const APP_URL: &str = "http://app.example.com/";
 
 /// A runtime with the mock installed as its fetch backend, showing an empty page at [`APP_URL`].
 pub fn runtime_with_mock(mock: &MockFetchBackend) -> Page {
-    let rt = Page::open("{}");
-    rt.handle()
-        .send_install_fetch_backend(Arc::new(mock.clone()))
-        .blocking_recv()
-        .expect("fetch backend installed");
+    let rt = super::runtime();
+    super::block_on(rt.install_fetch_backend(Arc::new(mock.clone())));
     mock.html(APP_URL, "");
-    rt.handle()
-        .send_navigate(APP_URL)
-        .blocking_recv()
-        .expect("runtime alive")
-        .expect("the page loads");
+    super::block_on(rt.goto(APP_URL)).expect("the page loads");
     // Tests count the requests their page makes, not the one that loaded it.
     mock.0.requests.lock().expect("mock lock poisoned").clear();
     rt

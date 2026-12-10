@@ -1,5 +1,5 @@
-//! Shared eval helpers for the integration tests. `send_eval` hands back the JSON text of the
-//! result; `eval`/`eval_promise` decode that straight into the Rust value a test asserts on, and
+//! Shared eval helpers for the integration tests. `Page::eval` hands back the JSON text of the
+//! result; `eval_as`/`eval_promise` decode that straight into the Rust value a test asserts on, and
 //! `eval_json` keeps the raw JSON text for tests that compare on JSON shape.
 
 #![allow(dead_code)]
@@ -7,13 +7,21 @@
 pub mod fetch_mock;
 pub mod htmx_fetch_mock;
 
-pub use _miniclient::browser::Page;
+pub use _miniclient::browser::{Browser, Page};
 use _miniclient::runtime::{EvalError, EvalOutcome, Wait};
 
 /// No fetch backend: only resource mounts answer requests, but the blank page
 /// is loaded and scriptable from construction.
 pub fn runtime() -> Page {
-    Page::open("{}")
+    Browser::new("{}", false).new_page()
+}
+
+/// Drives a page future from a plain `#[test]`; inside a `#[tokio::test]`, `.await` it instead.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime builds")
+        .block_on(future)
 }
 
 /// Runs the scripts at `srcs` in order, each finished before the next starts.
@@ -34,12 +42,12 @@ pub fn load_scripts(rt: &Page, srcs: &[&str]) {
     ));
 }
 
-/// Lets tests write `rt.eval::<T>(src)` / `rt.eval_promise::<T>(src)`. Each snippet is wrapped in a
+/// Lets tests write `rt.eval_as::<T>(src)` / `rt.eval_promise::<T>(src)`. Each snippet is wrapped in a
 /// block so its `let`/`const`/`class` bindings don't leak into the shared global scope — one
 /// `Page` can run many snippets that all declare the same names. The block's completion value
 /// is still returned, so keep the last line an expression.
 pub trait EvalExt {
-    fn eval<T: serde::de::DeserializeOwned>(&self, src: &str) -> T;
+    fn eval_as<T: serde::de::DeserializeOwned>(&self, src: &str) -> T;
     fn eval_promise<T: serde::de::DeserializeOwned>(&self, src: &str) -> T;
     /// Raw JSON text of a successful eval (`None` for `undefined`/`null`).
     fn eval_json(&self, src: &str) -> Option<String>;
@@ -54,7 +62,7 @@ pub trait EvalExt {
 }
 
 impl EvalExt for Page {
-    fn eval<T: serde::de::DeserializeOwned>(&self, src: &str) -> T {
+    fn eval_as<T: serde::de::DeserializeOwned>(&self, src: &str) -> T {
         decode(eval_blocking(self, src, Wait::None))
     }
 
@@ -110,10 +118,7 @@ pub fn refusal(outcome: EvalOutcome) -> String {
 }
 
 fn eval_blocking(rt: &Page, src: &str, wait: Wait) -> EvalOutcome {
-    rt.handle()
-        .send_eval(format!("{{ {src} }}"), wait)
-        .blocking_recv()
-        .expect("isolate thread answered")
+    block_on(rt.eval(format!("{{ {src} }}"), wait))
 }
 
 /// The raw JSON text a successful eval produced (`None` for `undefined`/`null`).
@@ -141,15 +146,11 @@ pub fn decode_outcome<T: serde::de::DeserializeOwned>(outcome: EvalOutcome) -> T
 }
 
 async fn aeval_outcome(rt: &Page, src: &str, wait: Wait) -> EvalOutcome {
-    rt.handle()
-        .send_eval(format!("{{ {src} }}"), wait)
-        .await
-        .expect("isolate thread answered")
+    rt.eval(format!("{{ {src} }}"), wait).await
 }
 
-/// Async counterparts of [`EvalExt`]'s methods, for use inside a `#[tokio::test]` where
-/// `blocking_recv` would panic (the isolate thread never gets to run while this task blocks the
-/// executor it's also driven by).
+/// Async counterparts of [`EvalExt`]'s methods, for use inside a `#[tokio::test]`, where
+/// [`block_on`] would panic on the nested runtime.
 pub async fn aeval_async<T: serde::de::DeserializeOwned>(rt: &Page, src: &str) -> T {
     decode(aeval_outcome(rt, src, Wait::Promise).await)
 }

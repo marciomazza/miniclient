@@ -1,5 +1,5 @@
-//! The crate's own `send_eval` contract -- the JSON value boundary and `EvalError` -- with no
-//! host ops installed. Assertions are on the raw JSON text `send_eval` returns, not a decoded
+//! The crate's own `Page::eval` contract -- the JSON value boundary and `EvalError` -- with no
+//! host ops installed. Assertions are on the raw JSON text `Page::eval` returns, not a decoded
 //! value.
 
 mod common;

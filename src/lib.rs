@@ -50,10 +50,6 @@ fn to_python(py: Python<'_>, outcome: EvalOutcome) -> PyResult<Py<PyAny>> {
     }
 }
 
-fn closed<E>(_: E) -> PyErr {
-    PyRuntimeError::new_err("the runtime is closed")
-}
-
 /// Blocks the calling thread (off-GIL) until `fut` resolves, driven by the same tokio runtime
 /// `pyo3-async-runtimes` already uses for every `async fn` pymethod -- backs the synchronous,
 /// no-settle-wait ergonomic methods (`find`/`find_all`/`text`/`attr`/...), which never need the
@@ -69,7 +65,7 @@ fn block_on<T: Send>(
 /// Thin pyo3 wrapper around [`browser::Browser`]. `subclass` lets the Python `Browser` keep the
 /// httpx transport its Pages' clients use.
 #[pyclass(module = "miniclient._miniclient", subclass)]
-struct Browser(std::sync::Arc<browser::Browser>);
+struct Browser(browser::Browser);
 
 #[pymethods]
 impl Browser {
@@ -108,12 +104,7 @@ impl Page {
     /// script is waiting on. Does not wait for unrelated pending timers/requests: page
     /// interactions are the ones that settle.
     async fn eval(&self, source: String) -> PyResult<Py<PyAny>> {
-        let outcome = self
-            .0
-            .handle()
-            .send_eval(source, Wait::Promise)
-            .await
-            .map_err(closed)?;
+        let outcome = self.0.eval(source, Wait::Promise).await;
         Python::attach(|py| to_python(py, outcome))
     }
 
@@ -157,7 +148,7 @@ impl Page {
     /// Installs the fetch callables `op_fetch_hop` and `op_fetch_abort` dispatch to. `fetch`
     /// must be a coroutine function -- `op_fetch_hop` bridges to it via `TaskLocals` captured from
     /// the caller's own running event loop, so this must be called from inside one. Safe to call
-    /// any time before JS first reaches one of those ops (see `send_install_fetch_backend`).
+    /// any time before JS first reaches one of those ops (see `install_fetch_backend`).
     fn install_host_ops(
         &self,
         py: Python<'_>,
@@ -171,11 +162,9 @@ impl Page {
             fetch_locals,
             fetch_abort,
         };
-        let rx = self
-            .0
-            .handle()
-            .send_install_fetch_backend(std::sync::Arc::new(backend));
-        py.detach(|| rx.blocking_recv()).map_err(closed)
+        let install = self.0.install_fetch_backend(std::sync::Arc::new(backend));
+        py.detach(|| pyo3_async_runtimes::tokio::get_runtime().block_on(install));
+        Ok(())
     }
 }
 

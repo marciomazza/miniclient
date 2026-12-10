@@ -13,13 +13,11 @@ use common::fetch_mock::{MockFetchBackend, open};
 use common::{aeval_async, arun_async};
 
 /// Reads back a value through a promise-resolving eval -- `common::EvalExt` can't be used
-/// here, its `blocking_recv` panics inside an async `tokio::test`.
+/// here, its `block_on` panics inside an async `tokio::test`.
 async fn eval_str(runtime: &_miniclient::browser::Page, src: &str) -> String {
     let json = runtime
-        .handle()
-        .send_eval(format!("{{ {src} }}"), Wait::Promise)
+        .eval(format!("{{ {src} }}"), Wait::Promise)
         .await
-        .expect("channel must not drop")
         .expect("script must not error")
         .expect("script must not return undefined/null");
     serde_json::from_str(&json).expect("result decodes as a string")
@@ -549,14 +547,12 @@ async fn goto_isolates_globals_and_timers_across_navigations() {
     assert_eq!(eval_str(&page, "typeof window.__foo").await, "undefined");
 
     // Give page A's pending timer a chance to fire; goto() must have cleared it.
-    page.handle()
-        .send_eval(
-            "new Promise(resolve => setTimeout(resolve, 50))".into(),
-            Wait::Promise,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    page.eval(
+        "new Promise(resolve => setTimeout(resolve, 50))".into(),
+        Wait::Promise,
+    )
+    .await
+    .unwrap();
     assert_eq!(eval_str(&page, "typeof window.__leaked").await, "undefined");
 }
 
@@ -619,10 +615,8 @@ async fn goto_after_hash_change_does_not_hang() {
     page.install_fetch_backend(Arc::new(mock.clone())).await;
 
     page.goto("http://localhost/a").await.unwrap();
-    page.handle()
-        .send_eval("location.hash = '#x'".into(), Wait::Promise)
+    page.eval("location.hash = '#x'".into(), Wait::Promise)
         .await
-        .expect("channel must not drop")
         .expect("script must not error");
 
     let outcome = tokio::time::timeout(

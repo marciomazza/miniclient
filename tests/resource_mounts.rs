@@ -6,7 +6,7 @@ mod common;
 
 use common::{EvalExt, load_scripts};
 
-use _miniclient::browser::Page;
+use _miniclient::browser::{Browser, Page};
 
 #[test]
 fn script_with_external_file_src_executed() {
@@ -17,9 +17,9 @@ fn script_with_external_file_src_executed() {
         r#"{{"http://localhost/ext/": {:?}}}"#,
         dir.to_str().unwrap()
     );
-    let rt = Page::open(&mounts);
+    let rt = Browser::new(&mounts, false).new_page();
     load_scripts(&rt, &["http://localhost/ext/external-script.js"]);
-    let ran = rt.eval::<bool>("window.__ran === 1");
+    let ran = rt.eval_as::<bool>("window.__ran === 1");
     std::fs::remove_dir_all(&dir).ok();
     assert!(ran);
 }
@@ -37,7 +37,7 @@ fn runtime_with_mounted_file(name: &str, contents: &str) -> Page {
         r#"{{"http://localhost/ext/": {:?}}}"#,
         dir.to_str().unwrap()
     );
-    Page::open(&mounts)
+    Browser::new(&mounts, false).new_page()
 }
 
 fn mounted_fetch_status(rt: &Page, path: &str) -> u16 {
@@ -85,13 +85,10 @@ fn runtime_with_mounts(mounts: &[(&str, &str, &str)]) -> Page {
             format!("{prefix:?}: {:?}", dir.to_str().unwrap())
         })
         .collect();
-    let rt = Page::open(&format!("{{{}}}", entries.join(", ")));
-    rt.handle()
-        .send_install_fetch_backend(std::sync::Arc::new(
-            common::fetch_mock::MockFetchBackend::new(),
-        ))
-        .blocking_recv()
-        .expect("fetch backend installed");
+    let rt = Browser::new(&format!("{{{}}}", entries.join(", ")), false).new_page();
+    common::block_on(rt.install_fetch_backend(std::sync::Arc::new(
+        common::fetch_mock::MockFetchBackend::new(),
+    )));
     rt
 }
 

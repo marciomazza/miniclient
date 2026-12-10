@@ -25,7 +25,7 @@ use crate::ops::{self, FetchRequest};
 /// What a script produced, as JSON text, or nothing at all for `undefined`/`null`.
 pub type EvalOutcome = Result<Option<String>, EvalError>;
 
-/// A synchronous Rust function page JS can call by name, see [`Handle::send_register_rust_function`].
+/// A synchronous Rust function page JS can call by name, see `browser::Page::register_rust_function`.
 pub type RustCallable = dyn Fn(Vec<serde_json::Value>) -> serde_json::Value + Send + Sync;
 
 /// The JS exception an eval raised, with the fields of the thrown `Error` when it was one.
@@ -75,7 +75,7 @@ type ViewId = u64;
 enum Command {
     Open {
         mounts: Vec<(String, PathBuf)>,
-        reply: std::sync::mpsc::Sender<ViewId>,
+        reply: std::sync::mpsc::Sender<Handle>,
     },
     Eval {
         view: ViewId,
@@ -278,8 +278,8 @@ fn closed() -> EvalError {
 async fn handle(command: Command) {
     match command {
         Command::Open { mounts, reply } => {
-            let id = open(mounts).await;
-            reply.send(id).ok();
+            let view = open_view(mounts).await;
+            reply.send(Handle { view }).ok();
         }
         Command::Eval {
             view: id,
@@ -355,7 +355,7 @@ fn json(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
 
-async fn open(mounts: Vec<(String, PathBuf)>) -> ViewId {
+async fn open_view(mounts: Vec<(String, PathBuf)>) -> ViewId {
     let engine = engine();
     let delegate = Rc::new_cyclic(|me| Delegate {
         me: me.clone(),
@@ -794,24 +794,20 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
 /// commands then fail instead of panicking. `browser::Page` owns the page, and
 /// `browser::Element` keeps one of these.
 #[derive(Clone, Copy)]
-pub struct Handle {
+pub(crate) struct Handle {
     view: ViewId,
 }
 
-impl Handle {
-    /// Opens a `WebView` at [`BLANK_URL`], blocking until it has booted. Nothing closes it on
-    /// drop: that is the job of whoever owns the page, see [`close`].
-    pub(crate) fn open(mounts: Vec<(String, PathBuf)>) -> Self {
-        let (reply, rx) = std::sync::mpsc::channel();
-        send(Command::Open { mounts, reply });
-        Self {
-            view: rx.recv().expect("the engine thread died opening a page"),
-        }
-    }
+/// Starts opening a `WebView` at [`BLANK_URL`]; its handle arrives once it has booted. Nothing
+/// closes it on drop: that is the job of whoever owns the page, see [`close`].
+pub(crate) fn open(mounts: Vec<(String, PathBuf)>) -> std::sync::mpsc::Receiver<Handle> {
+    let (reply, rx) = std::sync::mpsc::channel();
+    send(Command::Open { mounts, reply });
+    rx
+}
 
-    /// Queues a script and hands back the channel its result will arrive on, so the caller
-    /// decides whether to block on it or await it.
-    pub fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
+impl Handle {
+    pub(crate) fn send_eval(&self, source: String, wait: Wait) -> oneshot::Receiver<EvalOutcome> {
         let (reply, rx) = oneshot::channel();
         send(Command::Eval {
             view: self.view,
@@ -823,7 +819,7 @@ impl Handle {
     }
 
     /// Loads `url`, resolved against the current document, and waits for the page to settle.
-    pub fn send_navigate(&self, url: &str) -> oneshot::Receiver<EvalOutcome> {
+    pub(crate) fn send_navigate(&self, url: &str) -> oneshot::Receiver<EvalOutcome> {
         let (reply, rx) = oneshot::channel();
         send(Command::Navigate {
             view: self.view,
@@ -834,7 +830,7 @@ impl Handle {
     }
 
     /// Binds the global `name` to `callable`, in this document and every one that replaces it.
-    pub fn send_register_rust_function(
+    pub(crate) fn send_register_rust_function(
         &self,
         name: String,
         callable: Arc<RustCallable>,
@@ -850,7 +846,7 @@ impl Handle {
     }
 
     /// Sends every later request of this page to `backend`.
-    pub fn send_install_fetch_backend(&self, backend: Backend) -> oneshot::Receiver<()> {
+    pub(crate) fn send_install_fetch_backend(&self, backend: Backend) -> oneshot::Receiver<()> {
         let (reply, rx) = oneshot::channel();
         send(Command::InstallFetchBackend {
             view: self.view,
@@ -864,7 +860,7 @@ impl Handle {
 /// Empties the cookie jar and `localStorage`; `sessionStorage` already belongs to each WebView.
 // shortcut: Servo keeps this storage for every WebView, so this clears every page's at once;
 // upgrade when Servo partitions storage per WebView.
-pub fn clear_site_data() {
+pub(crate) fn clear_site_data() {
     let (reply, rx) = std::sync::mpsc::channel();
     send(Command::ClearSiteData { reply });
     rx.recv().ok();
@@ -883,13 +879,13 @@ pub(crate) fn close(view: Handle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Handle, Wait, close};
+    use super::{Wait, close, open};
 
     // htmx's own 60s per-request timeout is cleared the instant the response arrives; a
     // cleared timer must not keep a settle waiting.
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
-        let rt = Handle::open(Vec::new());
+        let rt = open(Vec::new()).recv().unwrap();
         rt.send_eval(
             "const id = setTimeout(() => {}, 60000); clearTimeout(id); void 0;".into(),
             Wait::None,
@@ -909,7 +905,7 @@ mod tests {
 
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
-        let rt = Handle::open(Vec::new());
+        let rt = open(Vec::new()).recv().unwrap();
         rt.send_eval("setTimeout(() => {}, 60000); void 0;".into(), Wait::None)
             .blocking_recv()
             .expect("channel must not drop")

@@ -118,8 +118,6 @@ fn credentials_decide_whether_cookies_travel() {
             b"",
         );
         let rt = runtime_with_mock(&mock);
-        // Every runtime shares Servo's one cookie jar.
-        _miniclient::runtime::clear_site_data();
         rt.run("document.cookie = 'c=1; path=/'");
         let stored = rt.eval_promise::<String>(&format!(
             "fetch('{url}', {init}).then(() => document.cookie)"
