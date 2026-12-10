@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
 use crate::runtime::{EvalError, EvalOutcome, Wait};
@@ -75,11 +75,9 @@ impl Browser {
         httpx_transport: Option<Py<PyAny>>,
         mounts: Option<HashMap<String, PathBuf>>,
         preboot: bool,
-    ) -> PyResult<Self> {
+    ) -> Self {
         let _ = httpx_transport;
-        let mounts_json = serde_json::to_string(&mounts.unwrap_or_default())
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        Ok(Self(browser::Browser::new(&mounts_json, preboot)))
+        Self(browser::Browser::new(mounts.unwrap_or_default(), preboot))
     }
 }
 

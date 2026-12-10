@@ -1,5 +1,7 @@
 mod common;
 
+use std::collections::HashMap;
+
 use _miniclient::browser::Browser;
 use common::{EvalExt, load_scripts};
 
@@ -30,8 +32,8 @@ fn hx_multipart_parses_chunked_straddled_boundaries() {
     // hx-multipart.js's Response.parts() over a body streamed in tiny chunks, so boundary
     // markers straddle chunk edges and chunks arrive after the parser's first read(). Every part
     // must come through whole and in order.
-    let mounts = format!(r#"{{"http://localhost/vendor/": {VENDOR_HTMX_SRC:?}}}"#);
-    let rt = Browser::new(&mounts, false).new_page();
+    let mounts = HashMap::from([("http://localhost/vendor/".into(), VENDOR_HTMX_SRC.into())]);
+    let rt = Browser::new(mounts, false).new_page();
     load_scripts(
         &rt,
         &[

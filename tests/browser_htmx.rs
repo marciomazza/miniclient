@@ -5,6 +5,9 @@
 
 mod common;
 
+use std::collections::HashMap;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use _miniclient::browser::{Browser, Page};
@@ -13,14 +16,14 @@ use common::fetch_mock::{MockFetchBackend, open};
 const VENDOR_HTMX_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/htmx/src");
 const HTMX_SCRIPT_TAG: &str = "<script src='http://localhost/vendor/htmx.js'></script>";
 
-fn htmx_mounts() -> String {
-    format!(r#"{{"http://localhost/vendor/": {VENDOR_HTMX_SRC:?}}}"#)
+fn htmx_mounts() -> HashMap<String, PathBuf> {
+    HashMap::from([("http://localhost/vendor/".into(), VENDOR_HTMX_SRC.into())])
 }
 
 /// A fresh `Page` that can reach the vendored `htmx.js` via a resource mount, with the given
 /// mock fetch backend installed.
 async fn htmx_page(mock: &MockFetchBackend) -> Page {
-    let page = Browser::new(&htmx_mounts(), false).new_page();
+    let page = Browser::new(htmx_mounts(), false).new_page();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
     page
 }

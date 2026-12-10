@@ -140,27 +140,22 @@ fn resolve_matches(
         .collect())
 }
 
-fn open(resource_mounts_json: &str) -> Receiver<runtime::Handle> {
-    let mounts: HashMap<String, PathBuf> =
-        serde_json::from_str(resource_mounts_json).expect("mounts are a JSON object");
-    runtime::open(mounts.into_iter().collect())
-}
-
 /// Source of Pages. With `preboot`, it keeps one opening ahead, so taking a page rarely waits;
 /// without it, every take opens on the spot, saving that extra `WebView`.
 pub struct Browser {
-    resource_mounts_json: String,
+    mounts: HashMap<String, PathBuf>,
     preboot: bool,
     next: Mutex<Option<Receiver<runtime::Handle>>>,
 }
 
 impl Browser {
-    /// `resource_mounts_json` is an already-encoded `{url_prefix: directory}` object.
-    pub fn new(resource_mounts_json: &str, preboot: bool) -> Self {
+    /// `mounts` serves each URL prefix from a local directory, see [`runtime::open`].
+    pub fn new(mounts: HashMap<String, PathBuf>, preboot: bool) -> Self {
+        let next = preboot.then(|| runtime::open(mounts.clone()));
         Self {
-            resource_mounts_json: resource_mounts_json.to_string(),
+            mounts,
             preboot,
-            next: Mutex::new(preboot.then(|| open(resource_mounts_json))),
+            next: Mutex::new(next),
         }
     }
 
@@ -171,9 +166,9 @@ impl Browser {
             let mut next = self.next.lock().expect("preboot mutex poisoned");
             let ready = next
                 .take()
-                .unwrap_or_else(|| open(&self.resource_mounts_json));
+                .unwrap_or_else(|| runtime::open(self.mounts.clone()));
             if self.preboot {
-                *next = Some(open(&self.resource_mounts_json));
+                *next = Some(runtime::open(self.mounts.clone()));
             }
             ready
         };
@@ -405,6 +400,8 @@ impl Element {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::Browser;
     use crate::runtime::Wait;
 
@@ -413,7 +410,7 @@ mod tests {
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| {
-                    let browser = Browser::new("{}", false);
+                    let browser = Browser::new(HashMap::new(), false);
                     for _ in 0..3 {
                         browser.new_page().close();
                     }
@@ -429,7 +426,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_locates_an_element_and_reads_it_back() {
-        let page = Browser::new("{}", false).new_page();
+        let page = Browser::new(HashMap::new(), false).new_page();
         page.eval(
             r#"document.body.innerHTML = '<p id="a">hello <b>world</b></p>';"#.into(),
             Wait::None,
@@ -448,7 +445,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_with_text_filters_matches() {
-        let page = Browser::new("{}", false).new_page();
+        let page = Browser::new(HashMap::new(), false).new_page();
         page.eval(
             "document.body.innerHTML = '<p>no</p><p>yes match</p>';".into(),
             Wait::None,
@@ -467,7 +464,7 @@ mod tests {
 
     #[tokio::test]
     async fn parent_and_nested_find_walk_the_tree() {
-        let page = Browser::new("{}", false).new_page();
+        let page = Browser::new(HashMap::new(), false).new_page();
         page.eval(
             r#"document.body.innerHTML = '<div id="outer"><span>child</span></div>';"#.into(),
             Wait::None,
@@ -492,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn element_outlives_a_closed_page_without_panicking() {
-        let page = Browser::new("{}", false).new_page();
+        let page = Browser::new(HashMap::new(), false).new_page();
         page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap();
@@ -507,7 +504,7 @@ mod tests {
     /// must tear the element's later access down silently too.
     #[tokio::test]
     async fn element_outlives_a_dropped_page_without_panicking() {
-        let page = Browser::new("{}", false).new_page();
+        let page = Browser::new(HashMap::new(), false).new_page();
         page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
             .unwrap();
@@ -523,7 +520,7 @@ mod tests {
     /// effect. Long enough that the page, which runs on its own, cannot fire it first.
     #[tokio::test]
     async fn no_wait_does_not_drain_while_settle_does() {
-        let page = Browser::new("{}", false).new_page();
+        let page = Browser::new(HashMap::new(), false).new_page();
         page.eval(
             "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
             Wait::None,

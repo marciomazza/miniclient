@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use std::sync::Arc;
 
 use _miniclient::browser::{Browser, Page};
@@ -13,7 +15,7 @@ use common::aeval_async;
 use common::fetch_mock::MockFetchBackend;
 
 async fn page_with_mock(mock: &MockFetchBackend) -> Page {
-    let page = Browser::new("{}", false).new_page();
+    let page = Browser::new(HashMap::new(), false).new_page();
     page.install_fetch_backend(Arc::new(mock.clone())).await;
     page
 }
