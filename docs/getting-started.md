@@ -17,7 +17,7 @@ The API simulates a browser's user interaction with the `Page` class:
 ```python
 from miniclient.browser import Browser
 
-with Browser().new_page("http://localhost:8000/") as page:
+with Browser() as browser, browser.new_page("http://localhost:8000/") as page:
     page.find("#load-more").click()
     print(page.find("#results").text)
 ```
@@ -27,7 +27,7 @@ Filling in a form and submitting it works the same way, through `fill()` and `re
 ```python
 from miniclient.browser import Browser
 
-with Browser().new_page("http://localhost:8000/signup") as page:
+with Browser() as browser, browser.new_page("http://localhost:8000/signup") as page:
     page.find("input[name=name]").fill("Ada")
     page.find("input[name=email]").fill("ada@example.com")
     page.find("form").request_submit()
@@ -40,7 +40,7 @@ through `eval()`:
 ```python
 from miniclient.browser import Browser
 
-with Browser().new_page("http://localhost:8000/") as page:
+with Browser() as browser, browser.new_page("http://localhost:8000/") as page:
     page.eval("document.body.innerHTML = `<h1 id='greeting'>Hello</h1>`")
     print(page.eval("document.getElementById('greeting').textContent"))
     page.eval("document.getElementById('greeting').textContent = 'Hi!'")
