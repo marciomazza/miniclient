@@ -178,6 +178,12 @@ impl History {
         }
     }
 
+    /// Gives the history object the state of a new entry, which starts without one.
+    pub(crate) fn reset_state(&self) {
+        self.state_id.set(None);
+        self.state.set(NullValue());
+    }
+
     pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {
         let _ = self
             .window
