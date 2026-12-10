@@ -63,18 +63,11 @@ async fn element_eval_awaits_a_promise() {
 #[tokio::test]
 async fn page_eval_returns_completion_value_and_awaits_a_promise() {
     let page = Browser::new("{}", false).new_page();
-    let v: i64 = decode_outcome(
-        page.handle()
-            .send_eval("1; 2; 3".into(), Wait::Promise)
-            .await
-            .unwrap(),
-    );
+    let v: i64 = decode_outcome(page.eval("1; 2; 3".into(), Wait::Promise).await);
     assert_eq!(v, 3);
     let v: i64 = decode_outcome(
-        page.handle()
-            .send_eval("1; Promise.resolve(3)".into(), Wait::Promise)
-            .await
-            .unwrap(),
+        page.eval("1; Promise.resolve(3)".into(), Wait::Promise)
+            .await,
     );
     assert_eq!(v, 3);
 }
@@ -82,34 +75,18 @@ async fn page_eval_returns_completion_value_and_awaits_a_promise() {
 #[tokio::test]
 async fn page_eval_declarations_persist_on_global_scope() {
     let page = Browser::new("{}", false).new_page();
-    page.handle()
-        .send_eval("var x = 1".into(), Wait::Promise)
-        .await
-        .unwrap()
-        .unwrap();
-    let x: i64 = decode_outcome(
-        page.handle()
-            .send_eval("x".into(), Wait::Promise)
-            .await
-            .unwrap(),
-    );
+    page.eval("var x = 1".into(), Wait::Promise).await.unwrap();
+    let x: i64 = decode_outcome(page.eval("x".into(), Wait::Promise).await);
     assert_eq!(x, 1);
 }
 
 #[tokio::test]
 async fn page_eval_allows_implicit_global_assignment() {
     let page = Browser::new("{}", false).new_page();
-    page.handle()
-        .send_eval("undeclaredGlobal = 1".into(), Wait::Promise)
+    page.eval("undeclaredGlobal = 1".into(), Wait::Promise)
         .await
-        .unwrap()
         .unwrap();
-    let v: i64 = decode_outcome(
-        page.handle()
-            .send_eval("undeclaredGlobal".into(), Wait::Promise)
-            .await
-            .unwrap(),
-    );
+    let v: i64 = decode_outcome(page.eval("undeclaredGlobal".into(), Wait::Promise).await);
     assert_eq!(v, 1);
 }
 
@@ -142,62 +119,44 @@ async fn element_parent_is_none_for_root_html_element() {
 #[tokio::test]
 async fn fill_sets_value_and_dispatches_change() {
     let page = page_with("<input id='inp' value='old'>").await;
-    page.handle()
-        .send_eval(
-            "document.getElementById('inp').addEventListener('change', \
+    page.eval(
+        "document.getElementById('inp').addEventListener('change', \
              () => { window.__fired = true; })"
-                .into(),
-            Wait::Promise,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+            .into(),
+        Wait::Promise,
+    )
+    .await
+    .unwrap();
     let inp = page.find("#inp", None).await.unwrap().unwrap();
     inp.fill("new").await.unwrap();
     let value: String = decode_outcome(
-        page.handle()
-            .send_eval("document.querySelector('#inp').value".into(), Wait::Promise)
-            .await
-            .unwrap(),
+        page.eval("document.querySelector('#inp').value".into(), Wait::Promise)
+            .await,
     );
     assert_eq!(value, "new");
-    let fired: bool = decode_outcome(
-        page.handle()
-            .send_eval("window.__fired".into(), Wait::Promise)
-            .await
-            .unwrap(),
-    );
+    let fired: bool = decode_outcome(page.eval("window.__fired".into(), Wait::Promise).await);
     assert!(fired);
 }
 
 #[tokio::test]
 async fn type_sets_value_and_dispatches_input() {
     let page = page_with("<input id='inp' value='old'>").await;
-    page.handle()
-        .send_eval(
-            "document.getElementById('inp').addEventListener('input', \
+    page.eval(
+        "document.getElementById('inp').addEventListener('input', \
              () => { window.__fired = true; })"
-                .into(),
-            Wait::Promise,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+            .into(),
+        Wait::Promise,
+    )
+    .await
+    .unwrap();
     let inp = page.find("#inp", None).await.unwrap().unwrap();
     inp.r#type("new").await.unwrap();
     let value: String = decode_outcome(
-        page.handle()
-            .send_eval("document.querySelector('#inp').value".into(), Wait::Promise)
-            .await
-            .unwrap(),
+        page.eval("document.querySelector('#inp').value".into(), Wait::Promise)
+            .await,
     );
     assert_eq!(value, "new");
-    let fired: bool = decode_outcome(
-        page.handle()
-            .send_eval("window.__fired".into(), Wait::Promise)
-            .await
-            .unwrap(),
-    );
+    let fired: bool = decode_outcome(page.eval("window.__fired".into(), Wait::Promise).await);
     assert!(fired);
 }
 
@@ -207,10 +166,8 @@ async fn fill_works_on_a_textarea() {
     let ta = page.find("#ta", None).await.unwrap().unwrap();
     ta.fill("new").await.unwrap();
     let value: String = decode_outcome(
-        page.handle()
-            .send_eval("document.querySelector('#ta').value".into(), Wait::Promise)
-            .await
-            .unwrap(),
+        page.eval("document.querySelector('#ta').value".into(), Wait::Promise)
+            .await,
     );
     assert_eq!(value, "new");
 }

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use crate::ops;
@@ -82,7 +82,11 @@ fn query_js(code: &str) -> String {
 async fn eval(view: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome {
     view.send_eval(source, wait)
         .await
-        .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))
+        .unwrap_or_else(|_| Err(closed()))
+}
+
+fn closed() -> EvalError {
+    EvalError::Other("the runtime is closed".into())
 }
 
 /// `dispatchEvent` needs the right constructor to see type-specific fields (e.g. `key` on a
@@ -136,55 +140,55 @@ fn resolve_matches(
         .collect())
 }
 
-/// Opens a blank `Page` on its own thread, so the caller only waits when it `recv`s. If the
-/// receiver is dropped first, the thread drops, and so closes, the page it just opened.
-fn boot_in_background(resource_mounts_json: String) -> Receiver<Page> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(Page::open(&resource_mounts_json));
-    });
-    rx
+fn open(resource_mounts_json: &str) -> Receiver<runtime::Handle> {
+    let mounts: HashMap<String, PathBuf> =
+        serde_json::from_str(resource_mounts_json).expect("mounts are a JSON object");
+    runtime::open(mounts.into_iter().collect())
 }
 
-/// Source of Pages. With `preboot`, it keeps one opened ahead in the background, so taking a
-/// page rarely waits; without it, nothing opens in the background and every take opens on the
-/// spot, saving that extra `WebView`.
+/// Source of Pages. With `preboot`, it keeps one opening ahead, so taking a page rarely waits;
+/// without it, every take opens on the spot, saving that extra `WebView`.
 pub struct Browser {
     resource_mounts_json: String,
     preboot: bool,
-    next: Mutex<Option<Receiver<Page>>>,
+    next: Mutex<Option<Receiver<runtime::Handle>>>,
 }
 
 impl Browser {
-    pub fn new(resource_mounts_json: &str, preboot: bool) -> Arc<Self> {
-        Arc::new(Self {
+    /// `resource_mounts_json` is an already-encoded `{url_prefix: directory}` object.
+    pub fn new(resource_mounts_json: &str, preboot: bool) -> Self {
+        Self {
             resource_mounts_json: resource_mounts_json.to_string(),
             preboot,
-            next: Mutex::new(preboot.then(|| boot_in_background(resource_mounts_json.to_string()))),
-        })
+            next: Mutex::new(preboot.then(|| open(resource_mounts_json))),
+        }
     }
 
     /// Blocks until the page is open. A new page starts with no cookies or storage, like a new
     /// browser context.
-    pub fn new_page(self: &Arc<Self>) -> Page {
-        let page = self.take();
-        runtime::clear_site_data();
-        page
-    }
-
-    /// Blocks until the page is open, outside the lock; the next one is only spawned.
-    fn take(&self) -> Page {
+    pub fn new_page(&self) -> Page {
         let ready = {
-            let mut next = self.next.lock().expect("buffer mutex poisoned");
+            let mut next = self.next.lock().expect("preboot mutex poisoned");
             let ready = next
                 .take()
-                .unwrap_or_else(|| boot_in_background(self.resource_mounts_json.clone()));
+                .unwrap_or_else(|| open(&self.resource_mounts_json));
             if self.preboot {
-                *next = Some(boot_in_background(self.resource_mounts_json.clone()));
+                *next = Some(open(&self.resource_mounts_json));
             }
             ready
         };
-        ready.recv().expect("the page boot thread panicked")
+        let view = ready.recv().expect("the page failed to boot");
+        runtime::clear_site_data();
+        Page { view }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let next = self.next.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(view) = next.take().and_then(|ready| ready.recv().ok()) {
+            runtime::close(view);
+        }
     }
 }
 
@@ -192,32 +196,17 @@ impl Browser {
 /// this is dropped.
 pub struct Page {
     view: runtime::Handle,
-    // A Mutex, not an AtomicBool: `close()` holds it until the page is gone, so a concurrent
-    // second `close()` blocks too instead of returning early.
-    open: Mutex<bool>,
 }
 
 impl Page {
-    /// `resource_mounts_json` is an already-encoded `{url_prefix: directory}` object.
-    pub fn open(resource_mounts_json: &str) -> Self {
-        let mounts: HashMap<String, PathBuf> =
-            serde_json::from_str(resource_mounts_json).expect("mounts are a JSON object");
-        Self {
-            view: runtime::Handle::open(mounts.into_iter().collect()),
-            open: Mutex::new(true),
-        }
-    }
-
-    pub fn handle(&self) -> runtime::Handle {
-        self.view
-    }
-
-    /// Cannot return before the page is gone.
+    /// Cannot return before the page is gone. Closing twice is harmless.
     pub fn close(&self) {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if std::mem::replace(&mut *open, false) {
-            runtime::close(self.view);
-        }
+        runtime::close(self.view);
+    }
+
+    /// Evaluate `source` as a top-level script against `globalThis`.
+    pub async fn eval(&self, source: String, wait: Wait) -> EvalOutcome {
+        eval(&self.view, source, wait).await
     }
 
     /// Return the first element matching `selector`, or `None` if nothing matches. `text`, when
@@ -251,12 +240,24 @@ impl Page {
         resolve_matches(&self.view, outcome)
     }
 
-    /// Async because blocking on the reply would panic inside a `tokio::test`.
+    /// Sends every later request of this page to `backend`.
     pub async fn install_fetch_backend(&self, backend: Arc<dyn ops::FetchBackend + Send + Sync>) {
         self.view
             .send_install_fetch_backend(backend)
             .await
             .expect("install channel dropped");
+    }
+
+    /// Binds the global `name` to `callable`, in this document and every one that replaces it.
+    pub async fn register_rust_function(
+        &self,
+        name: String,
+        callable: Arc<runtime::RustCallable>,
+    ) -> EvalOutcome {
+        self.view
+            .send_register_rust_function(name, callable)
+            .await
+            .unwrap_or_else(|_| Err(closed()))
     }
 
     /// Fetch and load the document at `url`, resolved against the current one. Cookies and
@@ -265,7 +266,7 @@ impl Page {
         self.view
             .send_navigate(url)
             .await
-            .unwrap_or_else(|_| Err(EvalError::Other("the runtime is closed".into())))?;
+            .unwrap_or_else(|_| Err(closed()))?;
         Ok(())
     }
 }
@@ -404,7 +405,7 @@ impl Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Browser, Page, eval};
+    use super::Browser;
     use crate::runtime::Wait;
 
     #[test]
@@ -412,11 +413,12 @@ mod tests {
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| {
+                    let browser = Browser::new("{}", false);
                     for _ in 0..3 {
-                        Page::open("{}").close();
+                        browser.new_page().close();
                     }
                     // The last one closes via Drop instead.
-                    Page::open("{}");
+                    browser.new_page();
                 })
             })
             .collect();
@@ -428,14 +430,12 @@ mod tests {
     #[tokio::test]
     async fn find_locates_an_element_and_reads_it_back() {
         let page = Browser::new("{}", false).new_page();
-        page.handle()
-            .send_eval(
-                r#"document.body.innerHTML = '<p id="a">hello <b>world</b></p>';"#.into(),
-                Wait::None,
-            )
-            .await
-            .expect("channel must not drop")
-            .expect("script must not error");
+        page.eval(
+            r#"document.body.innerHTML = '<p id="a">hello <b>world</b></p>';"#.into(),
+            Wait::None,
+        )
+        .await
+        .expect("script must not error");
 
         let p = page.find("#a", None).await.unwrap().expect("must find #a");
         assert_eq!(p.text().await.unwrap(), "hello world");
@@ -449,14 +449,12 @@ mod tests {
     #[tokio::test]
     async fn find_with_text_filters_matches() {
         let page = Browser::new("{}", false).new_page();
-        page.handle()
-            .send_eval(
-                "document.body.innerHTML = '<p>no</p><p>yes match</p>';".into(),
-                Wait::None,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        page.eval(
+            "document.body.innerHTML = '<p>no</p><p>yes match</p>';".into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
 
         let p = page.find("p", Some("match")).await.unwrap().unwrap();
         assert_eq!(p.text().await.unwrap(), "yes match");
@@ -470,14 +468,12 @@ mod tests {
     #[tokio::test]
     async fn parent_and_nested_find_walk_the_tree() {
         let page = Browser::new("{}", false).new_page();
-        page.handle()
-            .send_eval(
-                r#"document.body.innerHTML = '<div id="outer"><span>child</span></div>';"#.into(),
-                Wait::None,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        page.eval(
+            r#"document.body.innerHTML = '<div id="outer"><span>child</span></div>';"#.into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
 
         let span = page.find("span", None).await.unwrap().unwrap();
         let parent = span.parent().await.unwrap().expect("span has a parent");
@@ -497,10 +493,8 @@ mod tests {
     #[tokio::test]
     async fn element_outlives_a_closed_page_without_panicking() {
         let page = Browser::new("{}", false).new_page();
-        page.handle()
-            .send_eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
+        page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
-            .unwrap()
             .unwrap();
         let p = page.find("p", None).await.unwrap().unwrap();
         page.close();
@@ -514,10 +508,8 @@ mod tests {
     #[tokio::test]
     async fn element_outlives_a_dropped_page_without_panicking() {
         let page = Browser::new("{}", false).new_page();
-        page.handle()
-            .send_eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
+        page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
             .await
-            .unwrap()
             .unwrap();
         let p = page.find("p", None).await.unwrap().unwrap();
         drop(page);
@@ -532,18 +524,16 @@ mod tests {
     #[tokio::test]
     async fn no_wait_does_not_drain_while_settle_does() {
         let page = Browser::new("{}", false).new_page();
-        let handle = page.handle();
-        page.handle()
-            .send_eval(
-                "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
-                Wait::None,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        page.eval(
+            "window.__ran = 0; setTimeout(() => { window.__ran = 1; }, 200);".into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
 
         // No settle-wait, so it answers before the timer fires.
-        let before = eval(&handle, "window.__ran".to_string(), Wait::None)
+        let before = page
+            .eval("window.__ran".to_string(), Wait::None)
             .await
             .unwrap()
             .unwrap();
@@ -551,11 +541,9 @@ mod tests {
 
         // Settle waits out the still-pending timer after its own (unrelated, non-promise)
         // script.
-        eval(&handle, "1".to_string(), Wait::Settle)
-            .await
-            .unwrap()
-            .unwrap();
-        let after = eval(&handle, "window.__ran".to_string(), Wait::None)
+        page.eval("1".to_string(), Wait::Settle).await.unwrap();
+        let after = page
+            .eval("window.__ran".to_string(), Wait::None)
             .await
             .unwrap()
             .unwrap();
