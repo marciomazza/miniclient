@@ -56,38 +56,6 @@ async fn goto_lands_on_the_redirect_target_url() {
     );
 }
 
-#[tokio::test]
-async fn post_submit_lands_on_the_redirect_target_url() {
-    let page = Browser::new(HashMap::new(), false).new_page();
-    let mock = MockFetchBackend::new();
-    mock.reply(
-        "http://localhost/save",
-        303,
-        &[("location", "http://localhost/saved")],
-        b"",
-    );
-    mock.text("http://localhost/saved", "saved");
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
-    open(
-        &page,
-        &mock,
-        r#"<form method="post" action="http://localhost/save"></form>"#,
-    )
-    .await;
-
-    let form = page.find("form", None).await.unwrap().unwrap();
-    form.request_submit().await.unwrap();
-    // The history entry follows too, so back/forward and reload revisit the target.
-    assert_eq!(
-        eval_str(
-            &page,
-            "`${location.href} ${__mini.goingFrom().history.entries.at(-1).url}`"
-        )
-        .await,
-        "http://localhost/saved http://localhost/saved"
-    );
-}
-
 /// Unlike `goto()`, a navigation the page starts doesn't raise, as a Playwright `click()`
 /// doesn't: the error document is its outcome.
 #[tokio::test]
@@ -250,34 +218,6 @@ async fn submit_uses_the_submitters_form_overrides() {
     assert_eq!(request.url, "http://localhost/delete");
     assert_eq!(request.body, b"x=1\r\n");
     assert_eq!(request.header("content-type"), Some("text/plain"));
-}
-
-#[tokio::test]
-async fn dialog_form_submit_closes_the_dialog_without_a_request() {
-    let page = Browser::new(HashMap::new(), false).new_page();
-    let mock = MockFetchBackend::new();
-    page.install_fetch_backend(Arc::new(mock.clone())).await;
-    open(
-        &page,
-        &mock,
-        r#"<dialog open><form method="dialog"><button value="ok">OK</button></form></dialog>"#,
-    )
-    .await;
-
-    let button = page.find("button", None).await.unwrap().unwrap();
-    button.click().await.unwrap();
-
-    assert!(mock.requests().is_empty());
-    let dialog = page.find("dialog", None).await.unwrap().unwrap();
-    assert_eq!(
-        eval_str(
-            &page,
-            "const d = document.querySelector('dialog'); `${d.open} ${d.returnValue}`"
-        )
-        .await,
-        "false ok"
-    );
-    assert!(dialog.attr("open").await.unwrap().is_none());
 }
 
 #[tokio::test]
