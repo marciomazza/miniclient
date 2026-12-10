@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use std::path::Path;
 
-use _miniclient::browser::Browser;
 use common::htmx_fetch_mock::HtmxFetchMock;
 use common::{EvalExt, load_scripts};
 
@@ -126,11 +125,11 @@ fn run_file(js_file: &Path) -> Vec<TestFailure> {
     ]);
     let mock = HtmxFetchMock::new();
     mock.html_once("http://localhost/", "");
-    let page = common::block_on(
-        Browser::new(mounts, Some(std::sync::Arc::new(mock.clone())), false)
-            .new_page("http://localhost/"),
-    )
-    .expect("the empty page loads");
+    let page = common::block_on(common::page_at(
+        mounts,
+        std::sync::Arc::new(mock.clone()),
+        "http://localhost/",
+    ));
 
     load_scripts(&page, &["http://localhost/vendor/htmx.js"]);
     page.run("document.body.innerHTML = '<div id=\"test-playground\"></div>'");

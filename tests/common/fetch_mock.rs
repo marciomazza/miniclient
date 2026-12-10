@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use _miniclient::browser::{Browser, Page};
+use _miniclient::browser::Page;
 use _miniclient::ops::{FetchBackend, FetchRequest, FetchResponse};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -256,10 +256,7 @@ async fn empty_page_at(
     url: &str,
 ) -> Page {
     mock.html(url, "");
-    let page = Browser::new(mounts, Some(Arc::new(mock.clone())), false)
-        .new_page(url)
-        .await
-        .expect("the empty page loads");
+    let page = super::page_at(mounts, Arc::new(mock.clone()), url).await;
     // Tests count the requests their page makes, not the one that loaded it.
     mock.0.requests.lock().expect("mock lock poisoned").clear();
     page
