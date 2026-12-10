@@ -364,27 +364,22 @@ async fn open_view(mounts: HashMap<String, PathBuf>) -> ViewId {
         rust_functions: RefCell::default(),
         boot_load_pending: Cell::new(true),
         loads_completed: Cell::new(0),
-        loads_expected: Cell::new(0),
+        // The boot load the builder starts.
+        loads_expected: Cell::new(1),
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
     });
     let webview = WebViewBuilder::new(&engine.servo, engine.rendering.clone())
         .delegate(delegate.clone())
         .user_content_manager(engine.user_content.clone())
+        // Opening at BLANK_URL rather than loading it later keeps about:blank out of history.
+        .url(Url::parse(BLANK_URL).expect("BLANK_URL parses"))
         .build();
     let view = Rc::new(View { webview, delegate });
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
-    let booted = async {
-        // A load issued before the initial about:blank completes is lost.
-        view.settle_loads().await?;
-        view.delegate.expect_load();
-        view.webview
-            .load(Url::parse(BLANK_URL).expect("BLANK_URL parses"));
-        view.settle_loads().await
-    };
-    if let Err(e) = booted.await {
+    if let Err(e) = view.settle_loads().await {
         panic!("the blank page did not load: {e:?}");
     }
     id
@@ -630,9 +625,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        // The initial about:blank completes on its own, racing the boot load it precedes.
-        if status != LoadStatus::Complete || webview.url().is_none_or(|url| url.scheme() == "about")
-        {
+        if status != LoadStatus::Complete {
             return;
         }
         self.loads_completed.set(self.loads_completed.get() + 1);
