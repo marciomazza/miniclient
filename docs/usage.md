@@ -195,7 +195,10 @@ just like in a real browser.
 
 ## Clicking and triggering events
 
-Simulate a click, or dispatch any DOM event:
+`click()` acts as a user: it sends trusted pointer and mouse events to the element's center,
+focuses it and runs the browser's own activation, such as checking a checkbox, following a link
+or submitting a form. The events reach the element even when another one covers it.
+`trigger()` dispatches any DOM event, untrusted (`isTrusted` is false):
 
 ```python
 page.find("button").click()

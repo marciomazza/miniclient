@@ -253,7 +253,7 @@ impl Element {
             .map(|found| found.into_iter().map(Element).collect())
     }
 
-    /// Dispatch a click `MouseEvent` and wait for the page to settle.
+    /// Click the element as a user would, with trusted events, and wait for the page to settle.
     async fn click(&self) -> PyResult<()> {
         let outcome = self.0.click().await;
         Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))

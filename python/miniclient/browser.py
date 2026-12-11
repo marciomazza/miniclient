@@ -146,7 +146,7 @@ class Element:
     # --- Interactions ---
 
     def click(self) -> None:
-        """Dispatch a click MouseEvent and wait for the page to settle."""
+        """Click as a user would, with trusted events, and wait for the page to settle."""
         self._loop.run_until_complete(self._element.click())
 
     def trigger(self, event: str, event_init: dict[str, Any] | None = None) -> None:
