@@ -172,6 +172,61 @@ fn blob_file_and_form_data_bodies_keep_their_bytes() {
     );
 }
 
+/// A POST init whose `ReadableStream` body yields its second chunk only after a timer.
+const STREAM_POST_INIT: &str = "{method: 'POST', duplex: 'half', body: new ReadableStream({
+       start(c) { c.enqueue(new TextEncoder().encode('one,')); },
+       async pull(c) {
+         await new Promise(r => setTimeout(r, 10));
+         c.enqueue(new TextEncoder().encode('two'));
+         c.close();
+       },
+     })}";
+
+#[test]
+fn readable_stream_body_reaches_the_backend_whole() {
+    let mock = MockFetchBackend::new();
+    mock.text("http://app.example.com/up", "ok");
+    let page = page_with_mock(&mock);
+    page.eval_promise::<String>(&format!(
+        "fetch('/up', {STREAM_POST_INIT}).then(r => r.text())"
+    ));
+    assert_eq!(mock.last_request().body, b"one,two");
+}
+
+#[test]
+fn readable_stream_body_that_errors_fails_the_fetch_unsent() {
+    let mock = MockFetchBackend::new();
+    mock.text("http://app.example.com/up", "ok");
+    assert_eq!(
+        outcome(
+            &mock,
+            "/up",
+            "{method: 'POST', duplex: 'half', body: new ReadableStream({
+               pull(c) { c.error(new Error('broken')); },
+             })}"
+        ),
+        "rejected:TypeError"
+    );
+    assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn readable_stream_body_cannot_follow_a_307() {
+    // The stream is gone once sent, so fetch cannot replay it to the new location.
+    let mock = MockFetchBackend::new();
+    mock.reply(
+        "http://app.example.com/old",
+        307,
+        &[("location", "/new")],
+        b"",
+    );
+    mock.text("http://app.example.com/new", "ok");
+    assert_eq!(
+        outcome(&mock, "/old", STREAM_POST_INIT),
+        "rejected:TypeError"
+    );
+}
+
 #[test]
 fn abort_between_redirect_hops_rejects() {
     let mock = MockFetchBackend::new();

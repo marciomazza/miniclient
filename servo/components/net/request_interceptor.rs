@@ -33,6 +33,15 @@ impl RequestInterceptor {
         timing_info: &ResourceFetchTimingContainer,
         cancellation_listener: Arc<CancellationListener>,
     ) {
+        let body = match request.body.as_mut().and_then(read_body) {
+            Some(Err(BodyErrored)) => {
+                *response = Some(Response::network_error(NetworkError::ResourceLoadError(
+                    "the request body stream errored".into(),
+                )));
+                return;
+            },
+            body => body.and_then(Result::ok),
+        };
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let is_for_main_frame = matches!(request.destination, Destination::Document);
         let web_resource_request = WebResourceRequest {
@@ -43,7 +52,7 @@ impl RequestInterceptor {
             referrer_url: request.referrer.to_url().cloned(),
             is_for_main_frame,
             is_redirect: request.redirect_count > 0,
-            body: request.body.as_mut().and_then(read_body),
+            body,
         };
 
         self.embedder_proxy
@@ -104,15 +113,15 @@ impl RequestInterceptor {
     }
 }
 
-/// Read the whole request body for the embedder, then re-extract its source so the network
-/// fetch can still send it when the load is not intercepted.
+/// Read the whole request body for the embedder, then re-extract an in-memory source so the
+/// network fetch can still send it when the load is not intercepted. `None` if the body's
+/// stream is gone.
 ///
-/// shortcut: blocks the fetch task while script streams the chunks, and skips
-/// `ReadableStream` bodies, which cannot be re-extracted; upgrade if either matters.
-fn read_body(body: &mut RequestBody) -> Option<Vec<u8>> {
-    if body.source_is_null() {
-        return None;
-    }
+/// shortcut: blocks the fetch task, so an abort waits for the stream to end; upgrade if a page
+/// streams without end.
+/// shortcut: a `ReadableStream` body cannot be re-extracted, so a load the embedder leaves to
+/// the network loses it; upgrade if an embedder does that.
+fn read_body(body: &mut RequestBody) -> Option<Result<Vec<u8>, BodyErrored>> {
     let (chan, port) = ipc::channel().ok()?;
     let stream = body.clone_stream();
     {
@@ -129,9 +138,14 @@ fn read_body(body: &mut RequestBody) -> Option<Vec<u8>> {
                 stream.lock().as_mut()?.send(BodyChunkRequest::Chunk).ok()?;
             },
             BodyChunkResponse::Done => break,
-            BodyChunkResponse::Error => return None,
+            BodyChunkResponse::Error => return Some(Err(BodyErrored)),
         }
     }
-    body.extract_source();
-    Some(bytes)
+    if !body.source_is_null() {
+        body.extract_source();
+    }
+    Some(Ok(bytes))
 }
+
+/// A request body's stream errored while read for the embedder.
+struct BodyErrored;
