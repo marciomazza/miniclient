@@ -6,6 +6,9 @@ class JavaScriptError(Exception):
     message: str
     stack: str | None
 
+def serve_windows() -> bool: ...
+def pump_windows() -> None: ...
+
 class Browser:
     def __new__(
         cls,

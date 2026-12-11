@@ -266,3 +266,21 @@ async with await browser.new_page("http://localhost/") as page:
     status = await page.eval("fetch('/api/status').then(r => r.json())")
     data = await page.find("#panel").eval("this.loadData()")  # returns a promise
 ```
+
+## Watching a test run
+
+Pages run headless. To debug a test, two environment variables let you watch it without changing
+its code:
+
+- `MINI_HEADED=1` shows each page in a window of its own, closed with the page.
+- `MINI_SLOWMO_MS=<n>` waits `n` ms after each page action (`new_page`, `goto`, `click`, `fill`,
+  `type`, `select_option`, `trigger`, `request_submit`), so you can follow it by eye.
+
+```console
+MINI_HEADED=1 MINI_SLOWMO_MS=500 pytest -n0 tests/test_checkout.py
+```
+
+The windows only show the page: input goes to it from the test, never from them. They need the
+`Browser` created on the main thread, which serves their events while its event loop runs, as
+pytest does with `-n0` and in each `pytest-xdist` worker. With `MINI_HEADED`, `preboot` is off, so
+no blank window waits for the next page.

@@ -438,3 +438,17 @@ async fn select_option_rejects_what_it_cannot_select() {
     let current: String = eval(&page, "document.querySelector('#target').value").await;
     assert_eq!(current, "g", "a failed select keeps the selection");
 }
+
+#[tokio::test]
+async fn slowmo_holds_each_action_back() {
+    // SAFETY: nextest runs each test in a process of its own, and Servo's threads start only
+    // with the first page.
+    unsafe { std::env::set_var("MINI_SLOWMO_MS", "300") };
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<button id='target'>Go</button>").await;
+    let button = page.find("#target", None).await.unwrap().unwrap();
+
+    let started = std::time::Instant::now();
+    button.click().await.unwrap();
+    assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+}

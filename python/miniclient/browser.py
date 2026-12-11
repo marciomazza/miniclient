@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from pathlib import Path
 from typing import Any, Self, cast
 
@@ -10,6 +11,8 @@ from miniclient._miniclient import (
     Browser as NativeBrowser,
     Element as NativeElement,
     Page as NativePage,
+    pump_windows,
+    serve_windows,
 )
 from miniclient.fetch import _make_fetch_op, new_client
 
@@ -46,6 +49,12 @@ class AsyncBrowser(NativeBrowser):
     ) -> Self:
         client = new_client(httpx_transport)
         fetch_op, fetch_abort_op = _make_fetch_op(client, loop)
+        headed = serve_windows()
+        if headed and loop not in _pumped_loops:
+            _pumped_loops.add(loop)
+            loop.call_soon(_pump_windows, loop)
+        # A prebooted page would show an extra, blank window.
+        preboot = preboot and not headed
         self = cast(Self, super().__new__(cls, fetch_op, fetch_abort_op, loop, mounts, preboot))
         self._httpx_client = client
         return self
@@ -60,6 +69,15 @@ class AsyncBrowser(NativeBrowser):
 
     async def __aexit__(self, *_: object) -> None:
         await self.aclose()
+
+
+_pumped_loops: weakref.WeakSet[asyncio.AbstractEventLoop] = weakref.WeakSet()
+
+
+def _pump_windows(loop: asyncio.AbstractEventLoop) -> None:
+    """Serves the `MINI_HEADED` windows from the loop's thread, while the loop runs."""
+    pump_windows()
+    loop.call_later(0.01, _pump_windows, loop)
 
 
 # --- Synchronous facade ---
