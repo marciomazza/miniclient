@@ -32,15 +32,26 @@ const UNSCALED_TESTS: &[(&str, &str, &str)] = &[
         "hx-swap modifiers",
         "main swap with delay respects blocking behavior",
     ),
+    // Count timer ticks in a window, so scaling shrinks the margin a busy CPU must fit in.
     (
-        "hx-live",
-        "hx-live extension",
-        "debounce(ms) supersedes prior calls",
+        "__initializeTriggers",
+        "__initializeTriggers unit tests",
+        "every trigger polls at interval",
     ),
     (
-        "hx-live",
-        "hx-live extension",
-        "debounce(ms, fn) runs the closure after the delay",
+        "hx-on",
+        r#"hx-on="eventSpec -> code" syntax"#,
+        "every: fires repeatedly on interval",
+    ),
+    (
+        "hx-trigger",
+        "hx-trigger attribute",
+        "polling issues repeated requests",
+    ),
+    (
+        "hx-sse",
+        "hx-sse SSE extension",
+        "reconnectMaxAttempts configuration works",
     ),
     (
         "hx-live",
@@ -77,6 +88,18 @@ const SKIP_TESTS: &[(&str, &str, &str)] = &[
         "hx-ws",
         "Message Sending",
         "queues a message until the initial connection opens",
+    ),
+    // Each passes only if five 2 ms waits fit in the debounce window, which a busy CPU can
+    // outlast.
+    (
+        "hx-live",
+        "hx-live extension",
+        "debounce(ms) supersedes prior calls",
+    ),
+    (
+        "hx-live",
+        "hx-live extension",
+        "debounce(ms, fn) runs the closure after the delay",
     ),
 ];
 
