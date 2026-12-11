@@ -127,19 +127,19 @@ impl History {
         };
 
         match serialized_data {
-            Some(data) => {
-                let data = StructuredSerializedData {
-                    serialized: data,
-                    ..Default::default()
-                };
+            Some(stored_data) => {
                 rooted!(&in(cx) let mut state = UndefinedValue());
-                if structuredclone::read(
-                    cx,
-                    self.window.as_global_scope(),
-                    data,
-                    state.handle_mut(),
-                )
-                .is_err()
+                if postcard::from_bytes::<StructuredSerializedData>(&stored_data)
+                    .map_err(|_| Error::Data(None))
+                    .and_then(|data| {
+                        structuredclone::read(
+                            cx,
+                            self.window.as_global_scope(),
+                            data,
+                            state.handle_mut(),
+                        )
+                    })
+                    .is_err()
                 {
                     warn!("Error reading structuredclone data");
                 }
@@ -275,9 +275,18 @@ impl History {
             },
         };
 
-        let _ = self.window.as_global_scope().resource_threads().send(
-            CoreResourceMsg::SetHistoryState(state_id, serialized_data.serialized.clone()),
-        );
+        // The whole structured data is stored, not only its bytes: objects such as ImageData
+        // live beside them, and reading the state back needs them.
+        match postcard::to_stdvec(&serialized_data) {
+            Ok(stored_data) => {
+                let _ = self
+                    .window
+                    .as_global_scope()
+                    .resource_threads()
+                    .send(CoreResourceMsg::SetHistoryState(state_id, stored_data));
+            },
+            Err(_) => warn!("Error storing structuredclone data"),
+        }
 
         // TODO: Step 9 Update current entry to represent a GET request
         // https://github.com/servo/servo/issues/19156
