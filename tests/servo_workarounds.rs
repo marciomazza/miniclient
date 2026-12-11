@@ -95,17 +95,52 @@ fn hidden_setter_writes_the_attribute_the_spec_names() {
 }
 
 #[test]
-fn logging_an_element_with_a_cyclic_expando_keeps_the_page_alive() {
+fn logging_a_dom_object_with_a_cyclic_expando_keeps_the_page_alive() {
     let page = page();
     // A failed stringify must leave no exception pending: the DOM error `abort()` raises in the
-    // same task would trip over it.
+    // same task would trip over it. A node never reaches the stringify, hence a non-node object.
     page.run(
-        "const div = document.createElement('div');
-         div.self = div;
-         console.log(div);
+        "const controller = new AbortController();
+         controller.self = controller;
+         console.log(controller);
          new AbortController().abort();",
     );
     assert_eq!(page.eval_as::<i32>("1 + 1"), 2);
+}
+
+#[test]
+#[ignore = "run by logged_nodes_read_as_chrome_describes_them"]
+fn log_nodes_to_stderr() {
+    let page = page();
+    // The cyclic expando, like the one htmx sets on every element it processes, would make
+    // JSON.stringify throw.
+    page.run(
+        r#"document.body.innerHTML = '<button id=save class="btn primary"></button>';
+         const elt = document.getElementById('save');
+         elt._htmx = {elt};
+         console.error('failed', elt, {elt, detail: 1}, document.createElement('svg:rect'),
+                       new Text('t'), document.implementation.createDocumentType('html', '', ''));"#,
+    );
+    // A round trip after the log lets the console message reach the embedder first.
+    assert_eq!(page.eval_as::<i32>("1 + 1"), 2);
+}
+
+/// The embedder only writes console messages to stderr, so a child process logs and this test
+/// reads its stderr.
+#[test]
+fn logged_nodes_read_as_chrome_describes_them() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "log_nodes_to_stderr", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            r#"[console.Error] failed button#save.btn.primary {"elt": button#save.btn.primary, "detail": 1} svg:rect #text <!DOCTYPE html>"#
+        ),
+        "{stderr}"
+    );
 }
 
 /// Each `:has()` case sets up its page, reads it once so the initial style is computed, then

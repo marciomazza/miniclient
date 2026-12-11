@@ -14,6 +14,7 @@ use devtools_traits::{
     get_time_stamp,
 };
 use embedder_traits::{ConsoleLogLevel, EmbedderMsg};
+use html5ever::local_name;
 use js::context::JSContext;
 use js::conversions::jsstr_to_string;
 use js::gc::RootedVec;
@@ -37,19 +38,22 @@ use js::rust::{CapturedJSStack, describe_scripted_caller, for_of};
 use js::rust::{HandleObject, HandleValue, IdVector, ToNumber, ToString};
 #[cfg(feature = "devtools")]
 use script_bindings::codegen::PrototypeList::proto_id_to_name;
-use script_bindings::conversions::get_dom_class;
+use script_bindings::conversions::{get_dom_class, root_from_handlevalue};
 use script_bindings::js::{
     GetPropertyKeys, JS_GetOwnPropertyDescriptorById, JS_GetPropertyById, JS_GetPrototype,
     JS_IdToValue,
 };
 
 use crate::dom::bindings::codegen::Bindings::ConsoleBinding::consoleMethods;
+use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 #[cfg(feature = "devtools")]
 use crate::dom::bindings::error::report_pending_exception;
-#[cfg(feature = "devtools")]
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::str::DOMString;
+use crate::dom::documenttype::DocumentType;
+use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::node::Node;
 #[cfg(feature = "devtools")]
 use crate::dom::workerglobalscope::WorkerGlobalScope;
 
@@ -744,6 +748,9 @@ fn maybe_stringify_dom_object(cx: &mut JSContext, value: HandleValue) -> Option<
     if !is_dom_class {
         return None;
     }
+    if let Ok(node) = root_from_handlevalue::<Node>(cx, value) {
+        return Some(describe_node(&node).into());
+    }
     rooted!(&in(cx) let class_name = unsafe { ToString(cx, value) });
     let Some(class_name) = NonNull::new(class_name.get()) else {
         unsafe { JS_ClearPendingException(cx) };
@@ -788,6 +795,27 @@ fn maybe_stringify_dom_object(cx: &mut JSContext, value: HandleValue) -> Option<
         ));
     }
     Some(repr.into())
+}
+
+/// Describes a node the way Chrome's DevTools preview does: `button#save.btn.primary` for an
+/// element, `<!DOCTYPE html>` for a doctype, the node name otherwise. Chrome's headless stderr
+/// log prints `[object HTMLButtonElement]`, and `[object Object]` for an object holding one,
+/// which do not say which element it was.
+fn describe_node(node: &Node) -> String {
+    if let Some(element) = node.downcast::<Element>() {
+        let mut description = element.qualified_name().into_owned();
+        if let Some(id) = element.get_id().filter(|id| !id.is_empty()) {
+            write!(description, "#{id}").unwrap();
+        }
+        for class in element.get_tokenlist_attribute(&local_name!("class")) {
+            write!(description, ".{class}").unwrap();
+        }
+        return description;
+    }
+    if let Some(doctype) = node.downcast::<DocumentType>() {
+        return format!("<!DOCTYPE {}>", doctype.name());
+    }
+    node.NodeName().into()
 }
 
 /// Apply sprintf-style substitutions to console format arguments per the WHATWG Console spec.
