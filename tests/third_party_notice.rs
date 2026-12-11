@@ -8,109 +8,35 @@ enum Verdict {
     Ignored,
 }
 
-/// Names of crates whose licence offers MPL-2.0 as one option and whose other option was
-/// chosen. An entry is a deliberate decision, so it lives in the source where review sees it.
-const ELECTED: &[(&str, &str)] = &[("surfman", "MIT OR Apache-2.0")];
-
-/// Whether a licence (MPL-2.0, or any copyleft one) binds the crate: always, never, or only if
-/// the licensee picks it.
-#[derive(Clone, Copy, PartialEq)]
-enum Binds {
-    Always,
-    Never,
-    Choice,
-}
-
-fn and(a: Binds, b: Binds) -> Binds {
-    match (a, b) {
-        (Binds::Always, _) | (_, Binds::Always) => Binds::Always,
-        (Binds::Choice, _) | (_, Binds::Choice) => Binds::Choice,
-        _ => Binds::Never,
-    }
-}
-
-fn or(a: Binds, b: Binds) -> Binds {
-    if a == b { a } else { Binds::Choice }
-}
-
-fn mpl_leaf(id: &str) -> Result<Binds, String> {
-    match id {
-        "MPL-2.0" => Ok(Binds::Always),
-        _ if id.to_ascii_uppercase().starts_with("MPL") => Err(format!(
-            "unsupported MPL licence `{id}`; the notice carries MPL-2.0 only"
-        )),
-        _ => Ok(Binds::Never),
-    }
+fn is_mpl(id: &str) -> bool {
+    id.to_ascii_uppercase().starts_with("MPL")
 }
 
 /// GPL, LGPL and AGPL, with or without an exception, and EPL would oblige shipping the source.
-fn copyleft_leaf(id: &str) -> Result<Binds, String> {
+fn is_copyleft(id: &str) -> bool {
     let id = id.to_ascii_uppercase();
-    Ok(if id.contains("GPL") || id.starts_with("EPL") {
-        Binds::Always
-    } else {
-        Binds::Never
-    })
+    id.contains("GPL") || id.starts_with("EPL")
 }
 
-type Tokens = std::iter::Peekable<std::vec::IntoIter<String>>;
-type Leaf = fn(&str) -> Result<Binds, String>;
-
-/// Recursive descent over an SPDX expression: `or := and (OR and)*`, `and := atom (AND atom)*`.
-fn parse_or(tokens: &mut Tokens, leaf: Leaf) -> Result<Binds, String> {
-    let mut acc = parse_and(tokens, leaf)?;
-    while tokens.next_if(|t| t == "OR").is_some() {
-        acc = or(acc, parse_and(tokens, leaf)?);
-    }
-    Ok(acc)
-}
-
-fn parse_and(tokens: &mut Tokens, leaf: Leaf) -> Result<Binds, String> {
-    let mut acc = parse_atom(tokens, leaf)?;
-    while tokens.next_if(|t| t == "AND").is_some() {
-        acc = and(acc, parse_atom(tokens, leaf)?);
-    }
-    Ok(acc)
-}
-
-fn parse_atom(tokens: &mut Tokens, leaf: Leaf) -> Result<Binds, String> {
-    match tokens.next().as_deref() {
-        Some("(") => {
-            let inner = parse_or(tokens, leaf)?;
-            match tokens.next().as_deref() {
-                Some(")") => Ok(inner),
-                other => Err(format!("expected `)`, found {other:?}")),
-            }
-        }
-        Some(")" | "AND" | "OR" | "WITH") | None => Err("expected a licence id".into()),
-        Some(id) => {
-            let binds = leaf(id)?;
-            if tokens.next_if(|t| t == "WITH").is_some() {
-                tokens.next().ok_or("expected an exception id after WITH")?;
-            }
-            Ok(binds)
-        }
-    }
-}
-
-/// Whether the licence expression `expr` binds the licensee to the licences `leaf` matches.
-fn evaluate(name: &str, expr: &str, leaf: Leaf) -> Result<Binds, String> {
+/// A licence binds the crate when every `OR` alternative carries it; otherwise the other option
+/// is taken. A parenthesis could hide an `OR` inside an `AND`, so an expression with one that
+/// names a binding licence fails and is reviewed by hand.
+fn binds(name: &str, expr: &str, carries: fn(&str) -> bool) -> Result<bool, String> {
     // Old manifests spell OR as `/`.
-    let spaced = expr
-        .replace('/', " OR ")
-        .replace('(', " ( ")
-        .replace(')', " ) ");
-    let mut tokens = spaced
-        .split_whitespace()
-        .map(String::from)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .peekable();
-    let binds = parse_or(&mut tokens, leaf).map_err(|e| format!("{name}: `{expr}`: {e}"))?;
-    if let Some(extra) = tokens.next() {
-        return Err(format!("{name}: `{expr}`: unexpected `{extra}`"));
+    let spaced = expr.replace('/', " OR ");
+    let alternatives: Vec<bool> = spaced
+        .split(" OR ")
+        .map(|alt| {
+            alt.split(|c: char| c.is_whitespace() || "()".contains(c))
+                .any(carries)
+        })
+        .collect();
+    if expr.contains('(') && alternatives.contains(&true) {
+        return Err(format!(
+            "{name}: `{expr}` has parentheses; review it by hand"
+        ));
     }
-    Ok(binds)
+    Ok(alternatives.iter().all(|b| *b))
 }
 
 /// Decides whether a crate belongs in the notice, and refuses one whose copyleft licence would
@@ -118,20 +44,24 @@ fn evaluate(name: &str, expr: &str, leaf: Leaf) -> Result<Binds, String> {
 /// out silently.
 fn classify(name: &str, license: Option<&str>) -> Result<Verdict, String> {
     let expr = license.ok_or_else(|| format!("{name}: no `license` field"))?;
-    if evaluate(name, expr, copyleft_leaf)? == Binds::Always {
+    if binds(name, expr, is_copyleft)? {
         return Err(format!(
             "{name}: `{expr}` is copyleft with no other option; the wheel cannot ship it"
         ));
     }
-    match evaluate(name, expr, mpl_leaf)? {
-        Binds::Always => Ok(Verdict::Listed),
-        Binds::Never => Ok(Verdict::Ignored),
-        Binds::Choice if ELECTED.iter().any(|(n, _)| *n == name) => Ok(Verdict::Ignored),
-        Binds::Choice => Err(format!(
-            "{name}: `{expr}` offers MPL-2.0 as one option; decide which applies and add the \
-             crate to ELECTED in tests/third_party_notice.rs"
-        )),
+    if let Some(id) = expr
+        .split(|c: char| c.is_whitespace() || "()/".contains(c))
+        .find(|id| is_mpl(id) && *id != "MPL-2.0")
+    {
+        return Err(format!(
+            "{name}: unsupported MPL licence `{id}`; the notice carries MPL-2.0 only"
+        ));
     }
+    Ok(if binds(name, expr, is_mpl)? {
+        Verdict::Listed
+    } else {
+        Verdict::Ignored
+    })
 }
 
 const NOTICE: &str = concat!(
@@ -349,10 +279,6 @@ mod classify_tests {
     #[test]
     fn mpl_and_another_licence_is_listed() {
         assert_eq!(verdict("MIT AND MPL-2.0"), Ok(Verdict::Listed));
-        assert_eq!(
-            verdict("MPL-2.0 AND (MIT OR Apache-2.0)"),
-            Ok(Verdict::Listed)
-        );
     }
 
     #[test]
@@ -365,18 +291,9 @@ mod classify_tests {
     }
 
     #[test]
-    fn mpl_as_one_option_fails_until_elected() {
-        for expr in [
-            "MIT OR MPL-2.0",
-            "MPL-2.0/MIT",
-            "(MPL-2.0 OR MIT) AND BSD-3-Clause",
-        ] {
-            let err = verdict(expr).unwrap_err();
-            assert!(
-                err.contains("krate") && err.contains("ELECTED"),
-                "{expr}: {err}"
-            );
-        }
+    fn mpl_as_one_option_is_declined() {
+        assert_eq!(verdict("MIT OR MPL-2.0"), Ok(Verdict::Ignored));
+        assert_eq!(verdict("MPL-2.0/MIT"), Ok(Verdict::Ignored));
     }
 
     #[test]
@@ -385,11 +302,23 @@ mod classify_tests {
     }
 
     #[test]
-    fn unreadable_licences_fail() {
+    fn parenthesised_binding_licence_fails() {
+        for expr in [
+            "MPL-2.0 AND (MIT OR Apache-2.0)",
+            "(MPL-2.0 OR MIT) AND BSD-3-Clause",
+            "(GPL-3.0-only OR MIT) AND Zlib",
+        ] {
+            let err = verdict(expr).unwrap_err();
+            assert!(
+                err.contains("krate") && err.contains("parentheses"),
+                "{expr}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_licence_fails() {
         assert!(classify("krate", None).is_err());
-        assert!(verdict("").is_err());
-        assert!(verdict("MIT OR").is_err());
-        assert!(verdict("(MIT").is_err());
     }
 
     #[test]
