@@ -10,7 +10,8 @@ rev = "v6.0.0"
 hooks = [
   { id = "trailing-whitespace" },
   { id = "end-of-file-fixer" },
-  { id = "check-added-large-files" },
+  # The generated third-party notice holds every crate's licence text.
+  { id = "check-added-large-files", exclude = '^python/miniclient/THIRD_PARTY_NOTICE\.md$' },
   { id = "debug-statements" },
   { id = "destroyed-symlinks" },
   { id = "check-toml" },

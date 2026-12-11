@@ -47,11 +47,13 @@ jobs:
             test "$size" -gt 5000000 || { echo "wheel too small -- Servo not linked?"; exit 1; }
             test "$size" -lt 100000000 || { echo "wheel over PyPI per-file limit"; exit 1; }
           done
-      - name: Wheel must carry the MPL notice
+      - name: Wheel must carry the licence notices
         shell: bash
         run: |
           for w in dist/*.whl; do
-            unzip -l "$w" | grep -q miniclient/MPL_NOTICE.md || { echo "$w lacks MPL_NOTICE.md"; exit 1; }
+            for n in MPL_NOTICE.md THIRD_PARTY_NOTICE.md; do
+              unzip -l "$w" | grep -q "miniclient/$n" || { echo "$w lacks $n"; exit 1; }
+            done
           done
       - uses: actions/upload-artifact@v4
         with:

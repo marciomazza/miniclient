@@ -38,9 +38,9 @@ Public License 2.0. Their source is available at the addresses below.
 
 ## Servo
 
-The crates below come from Servo at <https://github.com/servo/servo/tree/73ddfed28c42e47a67de7e116ea3dbda8cb508d4>,
+The crates below come from Servo at <https://github.com/servo/servo/tree/5860b0cabaa61671a05fa2b89627381b2ef2c9f9>,
 with the files under
-<https://github.com/marciomazza/miniclient/tree/v0.3.2-dev/servo/components>
+<https://github.com/marciomazza/miniclient/tree/v0.3.2-dev/servo>
 replacing the upstream ones.
 
 - `servo-allocator` 0.9.0
@@ -96,6 +96,8 @@ replacing the upstream ones.
 - `servo-webxr-api` 0.9.0
 - `servo-xpath` 0.9.0
 - `servo` 0.9.0
+- `vedro-types` 0.9.0
+- `vedro` 0.9.0
 
 ## Mozilla Public License 2.0
 
