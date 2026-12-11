@@ -259,13 +259,15 @@ impl Element {
         Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
     }
 
-    /// Set the element's value, dispatch `change`, and wait for the page to settle.
+    /// Fill the element as a user would, with trusted events for text, and wait for the page
+    /// to settle.
     async fn fill(&self, value: String) -> PyResult<()> {
         let outcome = self.0.fill(&value).await;
         Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
     }
 
-    /// Set the element's value, dispatch `input`, and wait for the page to settle.
+    /// Focus the element and type `value` key by key with trusted keyboard events, and wait for
+    /// the page to settle.
     #[pyo3(name = "type")]
     async fn r#type(&self, value: String) -> PyResult<()> {
         let outcome = self.0.r#type(&value).await;

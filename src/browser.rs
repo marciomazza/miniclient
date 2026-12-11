@@ -115,6 +115,37 @@ fn dispatch_js(handle: i64, event: &str, event_init_js: &str, js: &str) -> Strin
     )
 }
 
+/// Readies `this` for `fill(value)`, answering whether the value still has to be typed in:
+/// a text control is left focused with its text selected; a date, color and the like are
+/// set at once, as they take no typing.
+const FILL_JS: &str = r#"function (value) {
+  const settable = ['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'];
+  const typeable = ['text', 'email', 'number', 'password', 'search', 'tel', 'url'];
+  const isInput = this.tagName === 'INPUT';
+  if (!isInput && this.tagName !== 'TEXTAREA')
+    throw new Error('Element is not an <input> or <textarea> element');
+  if (isInput && settable.includes(this.type)) {
+    value = value.trim();
+    this.focus();
+    this.value = value;
+    if (this.value !== value) throw new Error('Malformed value');
+    this.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+    this.dispatchEvent(new Event('change', {bubbles: true}));
+    return false;
+  }
+  if (isInput && !typeable.includes(this.type))
+    throw new Error(`Input of type "${this.type}" cannot be filled`);
+  if (isInput && this.type === 'number' && isNaN(Number(value.trim())))
+    throw new Error('Cannot type text into input[type=number]');
+  if (this.disabled || this.readOnly) throw new Error('Element is not editable');
+  // The engine edits only a rendered control.
+  if (!this.getClientRects().length) throw new Error('Element is not visible');
+  this.focus();
+  if (isInput) this.select();
+  else this.setSelectionRange(0, this.value.length);
+  return true;
+}"#;
+
 const DEFAULT_EVENT_INIT_JS: &str = "{bubbles: true, cancelable: true}";
 
 /// Turns a matched `(handle, tagName)` pair into an `Element`, or `None` when nothing matched --
@@ -402,27 +433,38 @@ impl Element {
     /// focus and native activation, and wait for the page to settle. The events go to this
     /// element even when another covers it.
     pub async fn click(&self) -> Result<(), EvalError> {
+        self.act(runtime::Action::Click).await
+    }
+
+    /// Fill the element as a user would and wait for the page to settle: text is typed over
+    /// the selected text with trusted events, then the blur makes the engine fire `change`;
+    /// a date, color and the like take no typing, so get the value set at once.
+    pub async fn fill(&self, value: &str) -> Result<(), EvalError> {
+        let js = format!("({FILL_JS}).call(this, {})", json_str(value));
+        let needs_input: bool =
+            decode(eval(&self.view, element_js(self.handle, &js), Wait::Settle).await?)?;
+        if needs_input {
+            self.act(runtime::Action::InsertText(value.into())).await?;
+            // A handler may have replaced the element, which then has nothing to commit.
+            let blur_js = format!("__mini.deref({})?.blur()", self.handle);
+            eval(&self.view, blur_js, Wait::Settle).await?;
+        }
+        Ok(())
+    }
+
+    /// Focus the element and type `value` into it key by key, with trusted keyboard events,
+    /// and wait for the page to settle. Characters with no key of their own go in as an IME
+    /// composition.
+    pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
+        self.read("this.focus()").await?;
+        self.act(runtime::Action::Type(value.into())).await
+    }
+
+    async fn act(&self, action: runtime::Action) -> Result<(), EvalError> {
         self.view
-            .send_act(self.handle, runtime::Action::Click)
+            .send_act(self.handle, action)
             .await
             .unwrap_or_else(|_| Err(closed()))?;
-        Ok(())
-    }
-
-    /// Set the element's value, dispatch `change`, and wait for the page to settle.
-    pub async fn fill(&self, value: &str) -> Result<(), EvalError> {
-        let event_init_js = serde_json::json!({"bubbles": true}).to_string();
-        let set_value_js = format!("el.value = {}", json_str(value));
-        let js = dispatch_js(self.handle, "change", &event_init_js, &set_value_js);
-        eval(&self.view, js, Wait::Settle).await?;
-        Ok(())
-    }
-
-    /// Set the element's value, dispatch `input`, and wait for the page to settle.
-    pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
-        let set_value_js = format!("el.value = {}", json_str(value));
-        let js = dispatch_js(self.handle, "input", DEFAULT_EVENT_INIT_JS, &set_value_js);
-        eval(&self.view, js, Wait::Settle).await?;
         Ok(())
     }
 

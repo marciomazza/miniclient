@@ -5,8 +5,8 @@ mod common;
 
 use _miniclient::browser::Page;
 use _miniclient::runtime::Wait;
-use common::decode_outcome;
 use common::fetch_mock::{MockFetchBackend, blank_page, open};
+use common::{decode_outcome, js_error};
 
 async fn page_with(mock: &MockFetchBackend, html: &str) -> Page {
     let page = blank_page(mock).await;
@@ -61,8 +61,7 @@ async fn click_produces_the_trusted_pointer_and_mouse_sequence() {
         .unwrap();
 
     let seen: Vec<String> = eval(&page, "seen").await;
-    let expected: Vec<String> = types.iter().map(|t| format!("{t}:true")).collect();
-    assert_eq!(seen, expected);
+    assert_eq!(seen, trusted(&types));
 }
 
 #[tokio::test]
@@ -204,4 +203,136 @@ async fn click_on_a_removed_element_fails() {
     target.eval("this.remove()").await.unwrap();
 
     assert!(target.click().await.is_err());
+}
+
+fn trusted(types: &[&str]) -> Vec<String> {
+    types.iter().map(|t| format!("{t}:true")).collect()
+}
+
+const FILL_EVENTS: [&str; 5] = ["focus", "beforeinput", "input", "change", "blur"];
+
+#[tokio::test]
+async fn fill_types_into_a_text_input_and_blurs_it() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target' value='old'>").await;
+    record(&page, &FILL_EVENTS).await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.fill("new").await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, trusted(&FILL_EVENTS));
+    let value: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(value, "new");
+    let focused: String = eval(&page, "document.activeElement.tagName").await;
+    assert_eq!(focused, "BODY");
+}
+
+#[tokio::test]
+async fn fill_types_into_a_textarea_and_blurs_it() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<textarea id='target'>old</textarea>").await;
+    record(&page, &FILL_EVENTS).await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.fill("new\nlines").await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, trusted(&FILL_EVENTS));
+    let value: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(value, "new\nlines");
+}
+
+#[tokio::test]
+async fn fill_with_an_empty_value_deletes_the_text() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target' value='old'>").await;
+    record(&page, &["input", "change"]).await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.fill("").await.unwrap();
+
+    let value: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(value, "");
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, ["input:true", "change:true"]);
+}
+
+#[tokio::test]
+async fn a_textarea_commits_a_fill_only_once() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<textarea id='target'></textarea>").await;
+    record(&page, &["change"]).await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.fill("new").await.unwrap();
+    target.eval("this.focus(); this.blur()").await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, ["change:true"]);
+}
+
+#[tokio::test]
+async fn fill_sets_a_date_or_color_and_dispatches_input_and_change() {
+    let mock = MockFetchBackend::new();
+    for (kind, value) in [("date", "2026-12-11"), ("color", "#336699")] {
+        let html = format!("<input id='target' type='{kind}'>");
+        let page = page_with(&mock, &html).await;
+        record(&page, &["input", "change"]).await;
+
+        let target = page.find("#target", None).await.unwrap().unwrap();
+        target.fill(value).await.unwrap();
+
+        let current: String = eval(&page, "document.querySelector('#target').value").await;
+        assert_eq!(current, value);
+        let seen: Vec<String> = eval(&page, "seen").await;
+        assert_eq!(seen, ["input:false", "change:false"], "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn fill_rejects_a_malformed_color() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target' type='color'>").await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    let (_, message, _) = js_error(target.fill("blue").await.map(|()| None));
+    assert_eq!(message, "Malformed value");
+}
+
+#[tokio::test]
+async fn fill_rejects_what_takes_no_text() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(
+        &mock,
+        "<input id='box' type='checkbox'><select id='pick'><option>a</option></select>
+         <input id='off' disabled>",
+    )
+    .await;
+
+    for (selector, expected) in [
+        ("#box", r#"Input of type "checkbox" cannot be filled"#),
+        ("#pick", "Element is not an <input> or <textarea> element"),
+        ("#off", "Element is not editable"),
+    ] {
+        let target = page.find(selector, None).await.unwrap().unwrap();
+        let (_, message, _) = js_error(target.fill("x").await.map(|()| None));
+        assert_eq!(message, expected, "{selector}");
+    }
+}
+
+#[tokio::test]
+async fn type_presses_a_trusted_key_per_character() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target'>").await;
+    record(&page, &["keydown", "keypress", "input", "keyup", "change"]).await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.r#type("bc").await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    let key = ["keydown", "keypress", "input", "keyup"];
+    assert_eq!(seen, trusted(&key.repeat(2)));
+    let value: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(value, "bc");
 }

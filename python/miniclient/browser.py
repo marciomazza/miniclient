@@ -136,11 +136,16 @@ class Element:
     # --- Form / Input ---
 
     def fill(self, value: str) -> None:
-        """Set the element's value, dispatch `change`, and wait for the page to settle."""
+        """Fill the element as a user would, and wait for the page to settle.
+
+        A text input or textarea gets the text typed in with trusted events, then loses focus,
+        which fires `change`. A date, color and the like get the value set, then `input` and
+        `change`. Anything else raises.
+        """
         self._loop.run_until_complete(self._element.fill(value))
 
     def type(self, value: str) -> None:
-        """Set the element's value, dispatch `input`, and wait for the page to settle."""
+        """Focus the element, type the text key by key, and wait for the page to settle."""
         self._loop.run_until_complete(self._element.type(value))
 
     # --- Interactions ---

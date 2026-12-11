@@ -114,62 +114,6 @@ async fn element_parent_is_none_for_root_html_element() {
 }
 
 #[tokio::test]
-async fn fill_sets_value_and_dispatches_change() {
-    let page = page_with("<input id='inp' value='old'>").await;
-    page.eval(
-        "document.getElementById('inp').addEventListener('change', \
-             () => { window.__fired = true; })"
-            .into(),
-        Wait::Promise,
-    )
-    .await
-    .unwrap();
-    let inp = page.find("#inp", None).await.unwrap().unwrap();
-    inp.fill("new").await.unwrap();
-    let value: String = decode_outcome(
-        page.eval("document.querySelector('#inp').value".into(), Wait::Promise)
-            .await,
-    );
-    assert_eq!(value, "new");
-    let fired: bool = decode_outcome(page.eval("window.__fired".into(), Wait::Promise).await);
-    assert!(fired);
-}
-
-#[tokio::test]
-async fn type_sets_value_and_dispatches_input() {
-    let page = page_with("<input id='inp' value='old'>").await;
-    page.eval(
-        "document.getElementById('inp').addEventListener('input', \
-             () => { window.__fired = true; })"
-            .into(),
-        Wait::Promise,
-    )
-    .await
-    .unwrap();
-    let inp = page.find("#inp", None).await.unwrap().unwrap();
-    inp.r#type("new").await.unwrap();
-    let value: String = decode_outcome(
-        page.eval("document.querySelector('#inp').value".into(), Wait::Promise)
-            .await,
-    );
-    assert_eq!(value, "new");
-    let fired: bool = decode_outcome(page.eval("window.__fired".into(), Wait::Promise).await);
-    assert!(fired);
-}
-
-#[tokio::test]
-async fn fill_works_on_a_textarea() {
-    let page = page_with("<textarea id='ta'>old</textarea>").await;
-    let ta = page.find("#ta", None).await.unwrap().unwrap();
-    ta.fill("new").await.unwrap();
-    let value: String = decode_outcome(
-        page.eval("document.querySelector('#ta').value".into(), Wait::Promise)
-            .await,
-    );
-    assert_eq!(value, "new");
-}
-
-#[tokio::test]
 async fn find_all_returns_every_match_in_order() {
     let page = page_with("<ul><li>a</li><li>b</li><li>c</li></ul>").await;
     let items = page.find_all("li", None).await.unwrap();
