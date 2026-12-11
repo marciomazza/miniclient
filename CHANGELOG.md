@@ -13,6 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cookie jar and `localStorage`, and a new `Page` empties both, for the pages still open too: run
   one test at a time per process.
 
+### Added
+
+- The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
+  links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
+
 ### Removed
 
 - `Page.load(html)`. Serve the HTML from the app or the fetch backend and call `goto()`, so the

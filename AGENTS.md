@@ -80,6 +80,7 @@ See [docs/release.md](docs/release.md) — read it before building, bumping the 
 tagging, or releasing.
 
 - The wheel ships no vendored source. Servo and the other MPL-2.0 crates it links are listed,
-  with where to get their source, in `python/miniclient/MPL_NOTICE.md` (`just notice`). When
-  adding a vendored dep, confirm its licence is MIT/BSD/ISC/Apache — a copyleft licence
-  (GPL/LGPL/EPL) would require shipping the source.
+  with where to get their source, in `python/miniclient/MPL_NOTICE.md`; the other crates'
+  licence texts are in `THIRD_PARTY_NOTICE.md` (`just notice` regenerates both). When adding a
+  vendored dep, confirm its licence is MIT/BSD/ISC/Apache — a copyleft licence (GPL/LGPL/EPL)
+  would require shipping the source; the notice test fails on a crate with no other option.

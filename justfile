@@ -13,7 +13,7 @@ test-py: develop
 # Full suite.
 test: test-rust test-py
 
-# Rewrite python/miniclient/MPL_NOTICE.md after a Cargo.lock change.
+# Rewrite python/miniclient/MPL_NOTICE.md and THIRD_PARTY_NOTICE.md after a Cargo.lock change.
 notice:
     UPDATE_NOTICE=1 cargo nextest run --test third_party_notice
 
