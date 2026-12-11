@@ -105,6 +105,19 @@ async fn click_toggles_a_checkbox_with_trusted_input_and_change() {
 }
 
 #[tokio::test]
+async fn click_on_a_checked_radio_fires_no_input_or_change() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target' type='radio' checked>").await;
+    record(&page, &["click", "input", "change"]).await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.click().await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, ["click:true"]);
+}
+
+#[tokio::test]
 async fn click_on_a_label_activates_its_control() {
     let mock = MockFetchBackend::new();
     let page = page_with(
