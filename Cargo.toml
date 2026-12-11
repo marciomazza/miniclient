@@ -17,6 +17,7 @@ async-trait = "0.1"
 dpi = "0.1"
 http = "1.4"
 libc = "0.2"
+log = "0.4"
 percent-encoding = "2"
 # `extension-module` comes from maturin's `features` in pyproject.toml, not from here:
 # baked in, it leaves Python symbols undefined and `cargo test` cannot link.
@@ -30,6 +31,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 url = "2.5"
 
 [dev-dependencies]
+# `ServoTestUtils.panic()`, to crash a page's script thread on purpose; never in the wheel.
+servo = { path = "servo/components/servo", default-features = false, features = ["testbinding"] }
 glob = "0.3"
 proptest = "1.11"
 regex = "1"

@@ -235,12 +235,21 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         layout_css_has_selector_enabled: true,
         // No test asks for a favicon it did not link, and the extra request pollutes request logs.
         dom_fallback_favicon_enabled: false,
+        // `ServoTestUtils.panic()`, for the tests that crash a page on purpose.
+        dom_servo_helpers_enabled: cfg!(test),
+        ..Default::default()
+    };
+    // Hard fail exits the whole process when any page crashes; mini fails that page instead.
+    let opts = servo::Opts {
+        hard_fail: false,
         ..Default::default()
     };
     let servo = ServoBuilder::default()
         .preferences(prefs)
+        .opts(opts)
         .event_loop_waker(Box::new(waker))
         .build();
+    forward_panics_to_servo(&servo);
     let user_content = Rc::new(UserContentManager::new(&servo));
     user_content.add_script(Rc::new(UserScript::new(MINI_JS.into(), None)));
     Rc::new(Engine {
@@ -250,6 +259,20 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         views: RefCell::default(),
         next_view: Cell::new(0),
     })
+}
+
+/// Installs Servo's logger and a panic hook that logs each panic as an error: Servo learns that
+/// a script thread panicked only from an error logged while it unwinds.
+fn forward_panics_to_servo(servo: &Servo) {
+    servo.setup_logging();
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        // A panic Servo catches and recovers from is no crash.
+        if !servo::should_panic_hook_suppress_termination() {
+            log::error!("{}", info.payload_as_str().unwrap_or("Box<dyn Any>"));
+        }
+    }));
 }
 
 fn view(id: ViewId) -> Result<Rc<View>, EvalError> {
@@ -297,7 +320,11 @@ async fn handle(command: Command) {
             wait,
             reply,
         } => {
-            let outcome = async { view(id)?.eval(source, wait).await }.await;
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.eval(source, wait)).await
+            }
+            .await;
             reply.send(outcome).ok();
         }
         Command::Navigate {
@@ -306,7 +333,11 @@ async fn handle(command: Command) {
             replace,
             reply,
         } => {
-            let outcome = async { view(id)?.navigate(&url, replace).await }.await;
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.navigate(&url, replace)).await
+            }
+            .await;
             reply.send(outcome).ok();
         }
         Command::RegisterRustFunction {
@@ -321,7 +352,8 @@ async fn handle(command: Command) {
                     .rust_functions
                     .borrow_mut()
                     .insert(name.clone(), callable);
-                view.eval(bind_rust_js(&name), Wait::None).await
+                view.unless_crashed(view.eval(bind_rust_js(&name), Wait::None))
+                    .await
             }
             .await;
             reply.send(outcome).ok();
@@ -383,6 +415,7 @@ async fn open_view(
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
         closed: watch::Sender::new(false),
+        crashed: watch::Sender::new(None),
     });
     let webview = WebViewBuilder::new(&engine.servo, engine.rendering.clone())
         .delegate(delegate.clone())
@@ -394,7 +427,7 @@ async fn open_view(
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
-    if let Err(e) = view.finish_navigation().await {
+    if let Err(e) = view.unless_crashed(view.finish_navigation()).await {
         remove_view(id);
         return Err(e);
     }
@@ -414,6 +447,23 @@ enum Answer {
 }
 
 impl View {
+    /// Runs `work` unless the page crashes first; a crashed page fails everything at once.
+    async fn unless_crashed<T>(
+        &self,
+        work: impl Future<Output = Result<T, EvalError>>,
+    ) -> Result<T, EvalError> {
+        let mut crashed = self.delegate.crashed.subscribe();
+        tokio::select! {
+            biased;
+            // The sender lives in the delegate, which outlives this view.
+            _ = crashed.wait_for(Option::is_some) => {
+                let reason = self.delegate.crashed.borrow().clone().unwrap_or_default();
+                Err(EvalError::Other(format!("the page crashed: {reason}")))
+            }
+            outcome = work => outcome,
+        }
+    }
+
     fn loading(&self) -> bool {
         self.webview.load_status() != LoadStatus::Complete
             || self.delegate.loads_completed.get() < self.delegate.loads_expected.get()
@@ -566,6 +616,8 @@ struct Delegate {
     next_request: Cell<u64>,
     /// Wakes the page's fetches in flight when it closes, so none outlives it.
     closed: watch::Sender<bool>,
+    /// Why the page's script thread panicked, once it has.
+    crashed: watch::Sender<Option<String>>,
 }
 
 impl Delegate {
@@ -673,6 +725,10 @@ impl WebViewDelegate for Delegate {
                 .join(";");
             webview.evaluate_javascript(&script, |_| {});
         }
+    }
+
+    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
+        self.crashed.send_replace(Some(reason));
     }
 
     fn show_console_message(
@@ -958,6 +1014,71 @@ mod tests {
             .blocking_recv()
             .expect("channel must not drop")
             .expect("settled eval must not error");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        close(rt);
+    }
+
+    fn assert_crashed(outcome: super::EvalOutcome) {
+        assert!(
+            matches!(&outcome, Err(EvalError::Other(m))
+                if m.contains("crashed") && m.contains("explicit panic from script")),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_script_thread_panic_fails_the_eval_and_kills_the_page() {
+        let rt = open(HashMap::new(), None, None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_crashed(
+            rt.send_eval("ServoTestUtils.panic()".into(), Wait::None)
+                .blocking_recv()
+                .unwrap(),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_crashed(
+            rt.send_eval("1".into(), Wait::None)
+                .blocking_recv()
+                .unwrap(),
+        );
+        assert_crashed(rt.send_navigate("/", false).blocking_recv().unwrap());
+        close(rt);
+    }
+
+    #[test]
+    fn a_script_thread_panic_fails_a_page_still_opening() {
+        let dir = std::env::temp_dir().join(format!("mini-crash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("crash.html"),
+            "<script>ServoTestUtils.panic()</script>",
+        )
+        .unwrap();
+        let mounts = HashMap::from([("http://localhost/".to_string(), dir.clone())]);
+        let url = url::Url::parse("http://localhost/crash.html").unwrap();
+        let opened = open(mounts, None, Some(url)).blocking_recv().unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        assert_crashed(opened.map(|_| None));
+    }
+
+    #[test]
+    fn a_script_thread_panic_fails_a_settle_under_way() {
+        let rt = open(HashMap::new(), None, None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_crashed(
+            rt.send_eval(
+                "setTimeout(() => ServoTestUtils.panic(), 50); void 0;".into(),
+                Wait::Settle,
+            )
+            .blocking_recv()
+            .unwrap(),
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         close(rt);
     }
