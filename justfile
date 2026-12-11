@@ -17,7 +17,7 @@ test: test-rust test-py
 notice:
     UPDATE_NOTICE=1 cargo nextest run --test third_party_notice
 
-# Git metadata lives in .servo-git so jj can track servo/components; existing files win.
+# Git metadata lives in .servo-git so jj can track files in servo/; existing files win.
 # Flat checkout of servo.rev into servo/, never overwriting files already there.
 servo-setup:
     #!/usr/bin/env bash
@@ -73,7 +73,7 @@ servo-update rev="main":
     [ "$new" != "$old" ] || { echo "already at $old"; exit 0; }
     tip=$(jj log --no-graph -r @- -T change_id)
     # Files already in public history count as touched, or their upgrade would go private.
-    touched=$({ jj file list -r "$full-" servo/components; jj log --no-graph -r "$full+::$tip" -T 'self.diff("servo/components").files().map(|f| f.path() ++ "\n").join("")'; } | sort -u | sed '/^$/d')
+    touched=$({ jj file list -r "$full-" servo; jj log --no-graph -r "$full+::$tip" -T 'self.diff("servo").files().map(|f| f.path() ++ "\n").join("")'; } | sort -u | sed '/^$/d')
     # jj merges old->new into the tip only if that diff sits on a commit holding the old originals.
     jj describe --quiet -m "servo originals at ${old:0:12}"
     git read-tree "$old"
@@ -88,7 +88,7 @@ servo-update rev="main":
     jj rebase --quiet -r @ -d "$tip"
     jj abandon --quiet "$base"
     keep=$(echo "$touched" | sed '/^$/d; s/.*/file:"&"/' | paste -sd'|')
-    jj squash --quiet -u --from @ --into "$full" "servo/components${keep:+ ~ ($keep)}"
+    jj squash --quiet -u --from @ --into "$full" "servo${keep:+ ~ ($keep)}"
     jj st
 
 # Servo's own WPT against its expectations, over the dirs mini's servo changes can affect.
