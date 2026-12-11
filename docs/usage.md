@@ -194,6 +194,16 @@ value over it with trusted `beforeinput` and `input` events, then moves the focu
 browser fires `change`. On a `date`, `color`, `range` and the like, it sets the value and
 dispatches `input` and `change`. Any other element, such as a checkbox or a `<select>`, raises.
 
+`select_option()` picks the options of a `<select>` whose value or label matches, as
+Playwright's does. One string or a list; the new options replace the selection, then it
+dispatches `input` and `change` and returns the selected values. A single-choice `<select>` takes
+the first match. A disabled `<select>`, a disabled option or one not found raises:
+
+```python
+page.find("#color").select_option("Blue")            # by value or label
+page.find("#tags").select_option(["red", "green"])   # a multiple <select>
+```
+
 `type()` focuses the element and types the text key by key, with trusted `keydown`, `keypress`,
 `input` and `keyup` events, keeping the focus there:
 

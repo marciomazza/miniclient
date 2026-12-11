@@ -148,6 +148,17 @@ class Element:
         """Focus the element, type the text key by key, and wait for the page to settle."""
         self._loop.run_until_complete(self._element.type(value))
 
+    def select_option(self, value: str | list[str]) -> list[str]:
+        """Select the `<select>` options whose value or label matches, and wait for the page to
+        settle. Returns the selected values.
+
+        The new options replace the selection, then `input` and `change` are dispatched. A
+        single-choice select takes the first match. Raises if the element is not an enabled
+        `<select>` or an option is missing or disabled.
+        """
+        values = [value] if isinstance(value, str) else value
+        return self._loop.run_until_complete(self._element.select_option(values))
+
     # --- Interactions ---
 
     def click(self) -> None:

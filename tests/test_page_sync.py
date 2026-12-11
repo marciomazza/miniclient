@@ -44,6 +44,18 @@ def test_marshalling_smoke(browser: Browser, httpx_mock: HTTPXMock) -> None:
     assert [i.text for i in page.find_all("li")] == ["a"]
 
 
+def test_select_option_takes_one_value_or_a_list(browser: Browser, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="http://localhost/page",
+        html="<select id='pick' multiple><option value='r'>Red</option><option>g</option></select>",
+    )
+    page = browser.new_page("http://localhost/page")
+    assert (pick := page.find("#pick"))
+
+    assert pick.select_option("Red") == ["r"]
+    assert pick.select_option(["g", "r"]) == ["r", "g"]
+
+
 def test_click_and_form_submit_via_htmx(htmx_browser: Browser, httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(url="http://localhost/click-target", text="<b>clicked</b>")
     httpx_mock.add_response(url="http://localhost/form-action", text="<p>submitted</p>")
