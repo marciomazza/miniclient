@@ -715,7 +715,7 @@ pub struct WebResourceRequest {
     pub referrer_url: Option<ServoUrl>,
     pub is_for_main_frame: bool,
     pub is_redirect: bool,
-    /// The request body, when it comes from an in-memory source (not a `ReadableStream`).
+    /// The request body, read whole.
     pub body: Option<Vec<u8>>,
 }
 
