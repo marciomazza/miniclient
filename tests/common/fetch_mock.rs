@@ -134,6 +134,34 @@ impl MockFetchBackend {
             .expect("a request was made")
     }
 
+    /// Blocks until `count` requests wait on `hang` routes, so a test aborts a request only once
+    /// it has reached the backend.
+    pub fn wait_hanging(&self, count: usize) {
+        self.wait_until("requests on hang routes", count, |inner| {
+            inner.inflight.lock().expect("mock lock poisoned").len()
+        });
+    }
+
+    /// Blocks until `count` hanging requests were aborted: the abort reaches the backend on the
+    /// engine thread, after the fetch has already rejected or the page has closed.
+    pub fn wait_aborted(&self, count: usize) {
+        self.wait_until("aborted requests", count, |inner| {
+            inner.aborted.lock().expect("mock lock poisoned").len()
+        });
+    }
+
+    fn wait_until(&self, what: &str, count: usize, current: impl Fn(&Inner) -> usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while current(&self.0) < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected {count} {what}, got {}",
+                current(&self.0)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     pub fn aborted(&self) -> Vec<String> {
         self.0.aborted.lock().expect("mock lock poisoned").clone()
     }
