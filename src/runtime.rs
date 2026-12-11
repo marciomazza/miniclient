@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use keyboard_types::CompositionState;
+use keyboard_types::webdriver::{Event as KeysEvent, send_keys};
 use servo::{
-    EventLoopWaker, InputEvent, InputEventId, InputEventResult, JSValue, JavaScriptEvaluationError,
-    LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, RenderingContext, Servo, ServoBuilder, SiteData, SoftwareRenderingContext,
-    StorageType, UrlRequest, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse,
-    WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
+    EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
+    JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext, Servo, ServoBuilder,
+    SiteData, SoftwareRenderingContext, StorageType, UrlRequest, UserContentManager, UserScript,
+    WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
@@ -121,10 +123,35 @@ enum Command {
 }
 
 /// What a user does to an element, delivered as trusted input events.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Action {
     /// Move the mouse to the element's center, then press and release the primary button.
     Click,
+    /// Insert the text at the focused element's selection in one go, as an IME commit does;
+    /// empty text presses Delete instead, clearing the selection.
+    InsertText(String),
+    /// Press and release a key for each character of the text, at the focused element.
+    Type(String),
+}
+
+const DELETE_KEY: &str = "\u{E017}";
+
+/// The key presses typing `text`, as WebDriver's Element Send Keys produces them: its
+/// private-use characters name keys, such as U+E017 for Delete.
+fn keys(text: &str) -> Vec<InputEvent> {
+    send_keys(text)
+        .into_iter()
+        .filter_map(|event| match event {
+            KeysEvent::Keyboard(event) => Some(InputEvent::Keyboard(KeyboardEvent::new(event))),
+            KeysEvent::Composition(event) => match event.state {
+                CompositionState::Start => None,
+                CompositionState::Update => {
+                    Some(InputEvent::Ime(ImeEvent::Update(event.data, None)))
+                }
+                CompositionState::End => Some(InputEvent::Ime(ImeEvent::Commit(event.data))),
+            },
+        })
+        .collect()
 }
 
 /// The engine thread's command channel, started on first use. The thread lives as long as the
@@ -663,8 +690,15 @@ impl View {
                     button(MouseButtonAction::Up),
                 ]
             }
+            Action::InsertText(text) if text.is_empty() => keys(DELETE_KEY),
+            Action::InsertText(text) => vec![InputEvent::Ime(ImeEvent::Commit(text))],
+            Action::Type(text) => keys(&text),
         };
-        self.send_input(events, target).await?;
+        // One at a time, as a user's presses come apart: the page runs the tasks one queues,
+        // such as the `input` a key press fires, before the next arrives.
+        for event in events {
+            self.send_input(vec![event], target).await?;
+        }
         self.settle().await?;
         Ok(None)
     }

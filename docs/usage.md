@@ -182,16 +182,24 @@ el.parent        # the parent Element, or None if there is no parent
 
 ## Filling inputs
 
-Set an input's value directly:
+Fill an input as a user would:
 
 ```python
 input = page.find("#input-id")
 input.fill("new value")
 ```
 
-This works for `<input>`, `<textarea>` and `<select>` elements.
-For `<select>`, this only takes effect if the value matches an existing `<option>`'s value,
-just like in a real browser.
+On a text `<input>` or a `<textarea>`, `fill()` focuses it, selects its text and types the new
+value over it with trusted `beforeinput` and `input` events, then moves the focus away, so the
+browser fires `change`. On a `date`, `color`, `range` and the like, it sets the value and
+dispatches `input` and `change`. Any other element, such as a checkbox or a `<select>`, raises.
+
+`type()` focuses the element and types the text key by key, with trusted `keydown`, `keypress`,
+`input` and `keyup` events, keeping the focus there:
+
+```python
+input.type("hello")
+```
 
 ## Clicking and triggering events
 
