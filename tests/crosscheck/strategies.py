@@ -333,6 +333,13 @@ def st_select(draw) -> SimpleElement:
     )
 
 
+def st_select_values(select) -> SearchStrategy[list[str]]:
+    """Option labels to pick in an open page's `<select>`: one, or several if `multiple`."""
+    labels = [option.text for option in select.find_all("option")]
+    max_size = len(labels) if select.attr("multiple") is not None else 1
+    return st.lists(st.sampled_from(labels), min_size=1, max_size=max_size, unique=True)
+
+
 st_form_control = (
     st_input()
     | st_checkbox_group()

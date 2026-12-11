@@ -1,5 +1,4 @@
 import asyncio
-import json
 import threading
 from dataclasses import dataclass
 from http.server import HTTPServer
@@ -13,6 +12,7 @@ import httpx2 as httpx
 from playwright.async_api import Page, Request
 from pydantic import BaseModel, field_validator
 
+from miniclient._miniclient import Element
 from miniclient.browser import AsyncBrowser, AsyncPage
 from miniclient.wsgi import WSGITransport
 
@@ -211,7 +211,10 @@ class CrossCheck:
         await self.assert_same_dom()
 
     def has_element(self, selector: str) -> bool:
-        return self._client.find(selector) is not None
+        return self.find(selector) is not None
+
+    def find(self, selector: str) -> Element | None:
+        return self._client.find(selector)
 
     # --- navigation / interaction ---
 
@@ -246,13 +249,10 @@ class CrossCheck:
 
     async def click(self, selector: str, is_submit: bool = False) -> None:
         if self._mode == "plain" and is_submit:
-            # submit button lives in a single form; submit the form itself.
-            form = self._client.find("form")
-            assert form is not None and form.tag_name == "FORM", (
-                f"No form for submit control {selector!r}"
-            )
+            el = self._client.find(selector)
+            assert el is not None, f"Element not found: {selector!r}"
             await asyncio.gather(
-                form.request_submit(),
+                el.click(),
                 self._page_click_navigate(selector),
             )
             await self.assert_same_dom()
@@ -281,15 +281,30 @@ class CrossCheck:
         self._reset_capture()
         await self._page.evaluate("window.__htmxSettled = false;")
         await el.fill(value)
-        # Use evaluate instead of locator.fill() + dispatch_event() to avoid Playwright's CDP
-        # focus causing Chrome to fire a native trusted change event when htmx's swap removes
-        # the focused element from the DOM, which would queue a second spurious htmx request.
-        await self._page.evaluate(
-            f"""\
-            () => {{ const el = document.querySelector({json.dumps(selector)});
-            el.value = {json.dumps(value)};
-            el.dispatchEvent(new Event('change', {{bubbles: true}})); }}"""
-        )
+        # mini's fill ends with a blur, which fires change; Playwright's leaves the focus.
+        locator = self._page.locator(selector)
+        await locator.fill(value)
+        await locator.blur()
+        await self._assert_after_interaction()
+
+    async def type(self, selector: str, value: str) -> None:
+        el = self._client.find(selector)
+        if el is None:
+            raise LookupError(f"No element matches {selector!r}")
+        self._reset_capture()
+        await self._page.evaluate("window.__htmxSettled = false;")
+        await el.type(value)
+        await self._page.locator(selector).press_sequentially(value)
+        await self._assert_after_interaction()
+
+    async def select_option(self, selector: str, values: list[str]) -> None:
+        el = self._client.find(selector)
+        if el is None:
+            raise LookupError(f"No element matches {selector!r}")
+        self._reset_capture()
+        await self._page.evaluate("window.__htmxSettled = false;")
+        selected = await el.select_option(values)
+        assert selected == await self._page.locator(selector).select_option(values)
         await self._assert_after_interaction()
 
     async def dispatch_event(self, selector: str, event: str) -> None:
