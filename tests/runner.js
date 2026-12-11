@@ -13,12 +13,61 @@
     const TIMEOUT_DIVISOR = 3;
     const realSetTimeout = globalThis.setTimeout;
     const realSetInterval = globalThis.setInterval;
+    const realClearTimeout = globalThis.clearTimeout;
+    const realClearInterval = globalThis.clearInterval;
+
+    // Upstream's fetch-mock answers before any timer fires; this one goes through the network
+    // stack, which under CPU load outlasts the tests' timers. So time stands still while an
+    // answer is on its way: a timeout runs that much later, and never before answers arrive.
+    const live = new Set();
+    const held = new Set();
+    const run = (id, fn, args, once) => {
+        if (!live.has(id)) return;
+        if (once) live.delete(id);
+        fn(...args);
+    };
+    // Defers once only: under polling, requests that other timers start meanwhile would
+    // otherwise hold it forever.
+    const runWhenAnswered = (id, fn, args, once, armedAt) => {
+        if (held.has(id)) return;
+        const owed = armedAt === undefined ? 0 : fetchMock.answeringMs() - armedAt;
+        if (owed >= 1) {
+            held.add(id);
+            realSetTimeout(() => {
+                held.delete(id);
+                runWhenAnswered(id, fn, args, once);
+            }, owed);
+            return;
+        }
+        if (fetchMock.answering.size === 0) return run(id, fn, args, once);
+        held.add(id);
+        Promise.all(fetchMock.answering).then(() =>
+            realSetTimeout(() => {
+                held.delete(id);
+                run(id, fn, args, once);
+            }),
+        );
+    };
     const scale =
-        (real) =>
-        (fn, ms = 0, ...args) =>
-            real(fn, ms > 0 ? Math.max(1, ms / TIMEOUT_DIVISOR) : ms, ...args);
-    const scaledSetTimeout = scale(realSetTimeout);
-    const scaledSetInterval = scale(realSetInterval);
+        (real, once) =>
+        (fn, ms = 0, ...args) => {
+            const delay = ms > 0 ? Math.max(1, ms / TIMEOUT_DIVISOR) : ms;
+            const armedAt = once ? fetchMock.answeringMs() : undefined;
+            const id = real(() => runWhenAnswered(id, fn, args, once, armedAt), delay);
+            live.add(id);
+            return id;
+        };
+    const scaledSetTimeout = scale(realSetTimeout, true);
+    const scaledSetInterval = scale(realSetInterval, false);
+    // Also cancels a timer held for answers, which the engine has already fired.
+    globalThis.clearTimeout = (id) => {
+        live.delete(id);
+        realClearTimeout(id);
+    };
+    globalThis.clearInterval = (id) => {
+        live.delete(id);
+        realClearInterval(id);
+    };
 
     globalThis.__withTimerSlack = async (fn) => {
         const timeout = htmx.timeout;
