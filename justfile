@@ -48,13 +48,13 @@ servo-strip:
     [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
     old=$(jj log --no-graph -r @ -T commit_id)
     rev=$(jj file show -r "$full" servo.rev | cut -c1-12)
-    touched=$(jj log --no-graph -r "$full+::@" -T 'self.diff("servo/components").files().map(|f| f.path() ++ "\n").join("")' | sort -u | sed '/^$/d')
+    touched=$(jj log --no-graph -r "$full+::@" -T 'self.diff("servo").files().map(|f| f.path() ++ "\n").join("")' | sort -u | sed '/^$/d')
     keep=$(echo "$touched" | sed '/^$/d; s/.*/file:"&"/' | paste -sd'|')
-    jj --ignore-working-copy restore --quiet --from "$full-" --into "$full" "servo/components${keep:+ ~ ($keep)}"
+    jj --ignore-working-copy restore --quiet --from "$full-" --into "$full" "servo${keep:+ ~ ($keep)}"
     jj --ignore-working-copy describe --quiet -r "$full" -m "Import the servo files mini changes, as of $rev"
     jj --ignore-working-copy abandon --quiet "$full & empty()"
-    jj --ignore-working-copy restore --quiet --from "$old" --into @ servo/components
-    jj --ignore-working-copy describe --quiet -r @ -m "Restore untracked servo components"
+    jj --ignore-working-copy restore --quiet --from "$old" --into @ servo
+    jj --ignore-working-copy describe --quiet -r @ -m "Restore untracked servo files"
     jj --ignore-working-copy bookmark set --quiet servo-baseline -r @
     jj st
 
