@@ -1232,6 +1232,8 @@ mod tests {
         close(rt);
     }
 
+    // No time bound: Servo symbolizes a backtrace before it reports a crash, seconds on a busy
+    // CPU, while a missed crash would end in a timeout error, not this one.
     fn assert_crashed(outcome: super::EvalOutcome) {
         assert!(
             matches!(&outcome, Err(EvalError::Other(m))
@@ -1246,13 +1248,11 @@ mod tests {
             .blocking_recv()
             .unwrap()
             .unwrap();
-        let started = std::time::Instant::now();
         assert_crashed(
             rt.send_eval("ServoTestUtils.panic()".into(), Wait::None)
                 .blocking_recv()
                 .unwrap(),
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert_crashed(
             rt.send_eval("1".into(), Wait::None)
                 .blocking_recv()
@@ -1284,7 +1284,6 @@ mod tests {
             .blocking_recv()
             .unwrap()
             .unwrap();
-        let started = std::time::Instant::now();
         assert_crashed(
             rt.send_eval(
                 "setTimeout(() => ServoTestUtils.panic(), 50); void 0;".into(),
@@ -1293,7 +1292,6 @@ mod tests {
             .blocking_recv()
             .unwrap(),
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         close(rt);
     }
 
