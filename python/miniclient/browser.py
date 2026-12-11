@@ -145,7 +145,10 @@ class Element:
         self._loop.run_until_complete(self._element.fill(value))
 
     def type(self, value: str) -> None:
-        """Focus the element, type the text key by key, and wait for the page to settle."""
+        """Focus the element, type the text key by key, and wait for the page to settle.
+
+        An `<input>` not focused yet gets the text at its start, as in Playwright.
+        """
         self._loop.run_until_complete(self._element.type(value))
 
     def select_option(self, value: str | list[str]) -> list[str]:

@@ -350,6 +350,22 @@ async fn type_presses_a_trusted_key_per_character() {
     assert_eq!(value, "bc");
 }
 
+#[tokio::test]
+async fn type_starts_at_the_beginning_of_an_unfocused_input() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target'>").await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    // fill leaves the caret at the end, then blurs.
+    target.fill("bc").await.unwrap();
+
+    target.r#type("a").await.unwrap();
+    // Already focused, so the caret stays where typing left it.
+    target.r#type("x").await.unwrap();
+
+    let value: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(value, "axbc");
+}
+
 const SELECT_HTML: &str = "<select id='target'>
       <option value='r'>Red</option><option value='g' selected>Green</option>
       <option value='b'>Blue</option></select>

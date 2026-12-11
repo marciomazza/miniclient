@@ -69,6 +69,16 @@ const PARENT_JS: &str = "
     const p = this.parentElement;
     p ? [__mini.ref(p), p.tagName] : [null, null];";
 
+// The caret an input keeps from earlier edits differs between engines, so typing into one not
+// focused yet starts from a known place.
+const FOCUS_AT_START_JS: &str = "
+    const focused = this.getRootNode().activeElement === this;
+    this.focus();
+    if (!focused && this.localName === 'input') {
+      // Inputs without a text selection, like email or number, throw here.
+      try { this.setSelectionRange(0, 0); } catch {}
+    }";
+
 /// Wraps `code` in an IIFE so its own `const`/`let` locals don't collide with a later,
 /// separate top-level eval declaring the same names in the same global lexical scope --
 /// purely an implementation detail of the query JS below, unrelated to the public `eval()`
@@ -477,9 +487,9 @@ impl Element {
 
     /// Focus the element and type `value` into it key by key, with trusted keyboard events,
     /// and wait for the page to settle. Characters with no key of their own go in as an IME
-    /// composition.
+    /// composition. An `<input>` not focused yet gets the text at its start, as in Playwright.
     pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
-        self.read("this.focus()").await?;
+        self.read(FOCUS_AT_START_JS).await?;
         self.act(runtime::Action::Type(value.into())).await
     }
 
