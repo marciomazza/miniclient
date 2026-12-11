@@ -188,7 +188,6 @@ impl HTMLTextAreaElement {
             document
                 .embedder_controls()
                 .hide_embedder_control_for_element(self.upcast());
-            self.set_user_validity(cx.no_gc(), self.changed_by_user_while_focused.get());
         } else if *event_type == *"focus" {
             // If there is a Document selection collapse it. This isn't really specified
             // and there are quite a few open specification issues about the interaction
@@ -633,6 +632,17 @@ impl HTMLTextAreaElement {
         self.value_dirty.set(false);
         self.text_input.borrow_mut().set_content(DOMString::new());
         self.maybe_queue_compositionend_event_for_interrupted_composition();
+    }
+
+    /// Commits the user's edits since the last commit, as losing focus does: sets user
+    /// validity and fires `change`, which a `textarea` also gets when its value was changed
+    /// by the user.
+    pub(crate) fn commit_user_changes(&self, cx: &mut JSContext) {
+        if self.changed_by_user_while_focused.replace(false) {
+            self.set_user_validity(cx.no_gc(), true);
+            self.upcast::<EventTarget>()
+                .fire_bubbling_event(cx, atom!("change"));
+        }
     }
 
     pub(crate) fn set_user_validity(&self, no_gc: &NoGC, value: bool) {

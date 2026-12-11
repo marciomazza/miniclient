@@ -574,6 +574,12 @@ impl DocumentFocusHandler {
                 // Step 2.1.2: Fire an event named change at the element, with the bubbles attribute initialized to true.
                 input.fire_value_change_events(cx, ValueChangeEvents::Change);
             }
+            if let Some(text_area) = entry
+                .element()
+                .and_then(|element| element.downcast::<HTMLTextAreaElement>())
+            {
+                text_area.commit_user_changes(cx);
+            }
 
             // Step 2.2:
             // - If entry is an element, let blur event target be entry.
