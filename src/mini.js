@@ -252,6 +252,28 @@
         };
     };
 
+    // The eval asking this can run ahead of tasks the page already queued, such as a form's
+    // planned navigation, so idle counts only once a zero timer queued after them has run.
+    // `fresh` starts a settle, so a probe left by an abandoned one cannot answer for it.
+    let probe = null;
+    const busy = (fresh) => {
+        if (fresh) probe = null;
+        const count = timers.size + requests;
+        if (count) {
+            probe = null;
+            return count;
+        }
+        if (probe?.done) {
+            probe = null;
+            return 0;
+        }
+        if (!probe) {
+            const armed = (probe = { done: false });
+            setTimeout_.call(globalThis, () => (armed.done = true), 0);
+        }
+        return 1;
+    };
+
     Object.defineProperty(globalThis, "__mini", {
         value: Object.freeze({
             ref,
@@ -259,7 +281,7 @@
             run,
             take,
             bindRust,
-            busy: () => timers.size + requests,
+            busy,
             async withElement(handle, action) {
                 await action(element(handle));
             },
