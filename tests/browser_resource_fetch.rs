@@ -8,7 +8,7 @@ mod common;
 
 use _miniclient::browser::Page;
 use common::aeval_async;
-use common::fetch_mock::{MockFetchBackend, blank_page};
+use common::fetch_mock::{MockFetchBackend, blank_page, open};
 
 async fn page_with_mock(mock: &MockFetchBackend) -> Page {
     blank_page(mock).await
@@ -156,4 +156,67 @@ async fn unmocked_stylesheet_fires_error_not_exception() {
     )
     .await;
     assert_eq!(outcome, "errored");
+}
+
+/// Serves `body` at `url` as CSS: a standards-mode page drops a sheet of any other type.
+fn css(mock: &MockFetchBackend, url: &str, body: &str) {
+    mock.reply(url, 200, &[("content-type", "text/css")], body.as_bytes());
+}
+
+#[tokio::test]
+async fn link_stylesheet_applies_until_its_link_is_removed() {
+    let mock = MockFetchBackend::new();
+    css(&mock, "http://localhost/a.css", "p { color: rgb(1, 2, 3) }");
+    let page = page_with_mock(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<!doctype html><link rel=stylesheet href="/a.css"><p>x</p>"#,
+    )
+    .await;
+    let colors: Vec<String> = aeval_async(
+        &page,
+        r#"const color = () => getComputedStyle(document.querySelector("p")).color;
+        [color(), (document.querySelector("link").remove(), color())]"#,
+    )
+    .await;
+    assert_eq!(colors, ["rgb(1, 2, 3)", "rgb(0, 0, 0)"]);
+}
+
+#[tokio::test]
+async fn nested_import_resolves_against_its_own_sheet() {
+    let mock = MockFetchBackend::new();
+    css(
+        &mock,
+        "http://localhost/a.css",
+        r#"@import "css/b.css"; p { color: red }"#,
+    );
+    css(
+        &mock,
+        "http://localhost/css/b.css",
+        "@import url(c.css) screen; p { color: blue; background-color: green }",
+    );
+    css(
+        &mock,
+        "http://localhost/css/c.css",
+        "p { color: rgb(0, 0, 3); width: 1px }",
+    );
+    let page = page_with_mock(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<!doctype html><link rel=stylesheet href="/a.css"><p>x</p>"#,
+    )
+    .await;
+    let colors_and_width: Vec<String> = aeval_async(
+        &page,
+        r#"["color", "background-color", "width"].map(
+            (p) => getComputedStyle(document.querySelector("p")).getPropertyValue(p))"#,
+    )
+    .await;
+    // Rules after an `@import` win over the imported ones.
+    assert_eq!(
+        colors_and_width,
+        ["rgb(255, 0, 0)", "rgb(0, 128, 0)", "1px"]
+    );
 }
