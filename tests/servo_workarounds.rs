@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{EvalExt, page};
+use common::{EvalExt, Page, page};
 use serde_json::json;
 
 #[test]
@@ -106,4 +106,95 @@ fn logging_an_element_with_a_cyclic_expando_keeps_the_page_alive() {
          new AbortController().abort();",
     );
     assert_eq!(page.eval_as::<i32>("1 + 1"), 2);
+}
+
+/// Each `:has()` case sets up its page, reads it once so the initial style is computed, then
+/// mutates in one eval and reads in the next, as a test does through mini's API.
+fn read_after_change(page: &Page, html: &str, mutate: &str, read: &str) -> String {
+    page.run(&format!("document.body.innerHTML = {}", json!(html)));
+    let _: String = page.eval_as(read);
+    page.run(mutate);
+    page.eval_as(read)
+}
+
+#[test]
+fn has_selector_restyles_after_a_mutation() {
+    let page = page();
+    let color = "getComputedStyle(document.getElementById('p')).color";
+    for (html, mutate) in [
+        (
+            "<style>.p:has(.on) { color: rgb(1, 2, 3) }</style>\
+             <div id=p class=p><span id=c></span></div>",
+            "document.getElementById('c').className = 'on'",
+        ),
+        (
+            "<style>.p:has([data-k=v]) { color: rgb(1, 2, 3) }</style>\
+             <div id=p class=p><p><span id=c></span></p></div>",
+            "document.getElementById('c').dataset.k = 'v'",
+        ),
+        (
+            "<style>.p:has(+ .sib) { color: rgb(1, 2, 3) }</style><div id=p class=p></div>",
+            "document.getElementById('p').after(Object.assign(document.createElement('i'), \
+             {className: 'sib'}))",
+        ),
+        (
+            "<style>.p:has(> input:checked) { color: rgb(1, 2, 3) }</style>\
+             <div id=p class=p><input id=c type=checkbox></div>",
+            "document.getElementById('c').checked = true",
+        ),
+        (
+            "<style>.p:not(:has(.off)) { color: rgb(1, 2, 3) }</style>\
+             <div id=p class=p><span id=c class=off></span></div>",
+            "document.getElementById('c').className = ''",
+        ),
+        (
+            "<style>.p:has(:target) { color: rgb(1, 2, 3) }</style>\
+             <div id=p class=p><span id=c></span></div>",
+            "location.hash = 'c'",
+        ),
+    ] {
+        assert_eq!(
+            read_after_change(&page, html, mutate, color),
+            "rgb(1, 2, 3)",
+            "{mutate}"
+        );
+    }
+}
+
+#[test]
+fn has_selector_restyles_visibility_after_a_click() {
+    let page = page();
+    let visible = "String(document.getElementById('t').getClientRects().length > 0)";
+    let html = "<style>.p:has(:checked) .t { display: none }</style>\
+                <div class=p><input id=c type=checkbox><span id=t class=t>x</span></div>";
+    let click = "document.getElementById('c').dispatchEvent(\
+                 new MouseEvent('click', {bubbles: true, cancelable: true}))";
+    assert_eq!(read_after_change(&page, html, click, visible), "false");
+}
+
+#[test]
+fn has_selector_restyle_runs_only_after_a_change_with_a_has_rule() {
+    let page = page();
+    // The forced restyle swaps `document.adoptedStyleSheets` in and back out; count those writes.
+    page.run(
+        "globalThis.restyles = 0;
+         const adopted = Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
+         Object.defineProperty(document, 'adoptedStyleSheets', {
+           get() { return adopted.get.call(this); },
+           set(value) { restyles++; adopted.set.call(this, value); },
+         });
+         document.body.innerHTML = '<div id=p class=p><span id=c></span></div>'",
+    );
+    let restyles_after = |mutate: &str| -> u32 {
+        page.run(&format!("{mutate}; restyles = 0"));
+        page.eval_as("restyles")
+    };
+    let toggle = "document.getElementById('c').classList.toggle('on')";
+    assert_eq!(restyles_after(toggle), 0, "no :has() rule");
+    page.run(
+        "document.head.append(Object.assign(document.createElement('style'),
+           {textContent: '.p:has(.on) { color: rgb(1, 2, 3) }'}))",
+    );
+    assert_eq!(restyles_after(toggle), 2, "a change with a :has() rule");
+    assert_eq!(restyles_after("void 0"), 0, "no change");
 }
