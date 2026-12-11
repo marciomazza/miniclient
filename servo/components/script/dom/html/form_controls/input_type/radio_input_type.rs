@@ -1,6 +1,8 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+use std::cell::Cell;
+
 use html5ever::local_name;
 use js::context::{JSContext, NoGC};
 use script_bindings::cell::DomRefCell;
@@ -36,6 +38,8 @@ use crate::dom::validitystate::ValidationFlags;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct RadioInputType {
     text_value_widget: DomRefCell<TextValueWidget>,
+    /// Whether the element was checked before the click being dispatched checked it.
+    checked_before_activation: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +98,7 @@ impl SpecificInputType for RadioInputType {
         )
         .find(|r| r.Checked());
         let was_checked = input.Checked();
+        self.checked_before_activation.set(was_checked);
         input.SetChecked(cx, true);
         Some(InputActivationState {
             checked: was_checked,
@@ -226,6 +231,14 @@ impl SpecificInputActivationType for RadioInputActivation {
         // but other browsers and tests disagree.
         if event.IsTrusted() {
             input.set_user_validity(cx.no_gc(), true);
+        }
+
+        // Not in the spec: browsers fire no input or change when the click leaves the checkedness
+        // as it was, and WPT checks it.
+        if let InputType::Radio(radio) = &*input.input_type() &&
+            radio.checked_before_activation.get()
+        {
+            return;
         }
 
         // Step 2: Fire an event named input at the element with the bubbles and composed
