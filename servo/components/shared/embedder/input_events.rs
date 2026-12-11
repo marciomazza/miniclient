@@ -73,6 +73,9 @@ pub enum InputEvent {
 pub struct InputEventAndId {
     pub event: InputEvent,
     pub id: InputEventId,
+    /// The [`crate::JSValue::Element`] id of the element a pointer event goes to, bypassing hit
+    /// testing; set by `WebView::notify_input_event_on_element`.
+    pub target: Option<String>,
 }
 
 impl From<InputEvent> for InputEventAndId {
@@ -80,6 +83,7 @@ impl From<InputEvent> for InputEventAndId {
         Self {
             event,
             id: InputEventId::new(),
+            target: None,
         }
     }
 }

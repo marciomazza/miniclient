@@ -186,6 +186,11 @@ impl ConstellationWebView {
             return Some(hit_test_result.pipeline_id);
         }
 
+        // The id of a targeted element belongs to the top-level document.
+        if event.event.target.is_some() {
+            return self.active_top_level_pipeline_id;
+        }
+
         // If there's no hit test, send the event to either the hovered or focused browsing context,
         // depending on the event type.
         let browsing_context_id = if matches!(event.event.event, InputEvent::MouseLeftViewport(_)) {
