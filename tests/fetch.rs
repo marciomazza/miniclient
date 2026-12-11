@@ -151,25 +151,20 @@ fn fetch_abort_cancels_an_in_flight_request() {
     let mock = MockFetchBackend::new();
     mock.hang("http://api.example.com/slow");
     let page = page_with_mock(&mock);
+    page.run(
+        "globalThis.controller = new AbortController();
+         globalThis.outcome = fetch('http://api.example.com/slow', {signal: controller.signal})
+           .then(() => 'resolved', e => e.name);
+         void 0",
+    );
+    mock.wait_hanging(1);
     let outcome = page.eval_promise::<String>(
-        r#"
-        (async () => {
-          const controller = new AbortController();
-          const p = fetch('http://api.example.com/slow', {signal: controller.signal});
-          // Yield so op_fetch_hop is dispatched and the mock registers it in-flight before abort.
-          await new Promise(r => setTimeout(r, 5));
-          controller.abort();
-          return await Promise.race([
-            p.then(
-              () => 'resolved',
-              e => e.name,
-            ),
-            new Promise(r => setTimeout(() => r('hung'), 2000)),
-          ]);
-        })();"#,
+        "controller.abort();
+         Promise.race([outcome, new Promise(r => setTimeout(() => r('hung'), 2000))])",
     );
     assert_eq!(outcome, "AbortError");
     // The backend request was actually ended by the abort, not left running.
+    mock.wait_aborted(1);
     assert_eq!(mock.aborted().len(), 1);
 }
 
@@ -239,17 +234,9 @@ fn closing_a_page_aborts_its_fetches_in_flight() {
     let mock = MockFetchBackend::new();
     mock.hang("http://api.example.com/slow");
     let page = page_with_mock(&mock);
-    // Yield so the request reaches the mock before the page closes.
-    page.eval_promise::<String>(
-        r#"
-        fetch('http://api.example.com/slow');
-        new Promise(r => setTimeout(() => r('sent'), 5));"#,
-    );
+    page.run("fetch('http://api.example.com/slow'); void 0");
+    mock.wait_hanging(1);
     page.close();
-    // The abort runs on the engine thread after close returns.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while mock.aborted().is_empty() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    mock.wait_aborted(1);
     assert_eq!(mock.aborted().len(), 1);
 }

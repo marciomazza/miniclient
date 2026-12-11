@@ -233,16 +233,15 @@ fn abort_between_redirect_hops_rejects() {
     mock.redirect("http://app.example.com/old", "/slow");
     mock.hang("http://app.example.com/slow");
     let page = page_with_mock(&mock);
-    let name = page.eval_promise::<String>(
-        "(async () => {
-           const c = new AbortController();
-           const p = fetch('/old', {signal: c.signal}).then(() => 'resolved', e => e.name);
-           await new Promise(r => setTimeout(r, 20));
-           c.abort();
-           return await p;
-         })()",
+    page.run(
+        "globalThis.c = new AbortController();
+         globalThis.p = fetch('/old', {signal: c.signal}).then(() => 'resolved', e => e.name);
+         void 0",
     );
+    mock.wait_hanging(1);
+    let name = page.eval_promise::<String>("c.abort(); p");
     assert_eq!(name, "AbortError");
+    mock.wait_aborted(1);
     assert_eq!(
         mock.aborted().len(),
         1,
