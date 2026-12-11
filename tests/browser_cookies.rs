@@ -123,3 +123,29 @@ async fn secure_cookie_sticks_on_http_localhost() {
     let document_cookie: String = aeval_async(&page, "document.cookie").await;
     assert_eq!(document_cookie, "a=1");
 }
+
+/// A cacheable response stays in Servo's HTTP cache within a page, as in a browser, but a new
+/// page's request reaches the backend again: a mock from an earlier test must not answer it.
+#[tokio::test]
+async fn a_new_page_starts_with_an_empty_http_cache() {
+    let url = "http://localhost/cached";
+    let mock = MockFetchBackend::new();
+    mock.html(BLANK_URL, "");
+    mock.reply(url, 200, &[("cache-control", "max-age=3600")], b"ok");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
+    let fetch_twice = format!("fetch('{url}').then(() => fetch('{url}')).then(r => r.text())");
+    let hits = || mock.requests().iter().filter(|r| r.url == url).count();
+
+    let first = browser.new_page(BLANK_URL).await.unwrap();
+    let _: String = aeval_async(&first, &fetch_twice).await;
+    assert_eq!(
+        hits(),
+        1,
+        "the second fetch within a page comes from the cache"
+    );
+    drop(first);
+
+    let second = browser.new_page(BLANK_URL).await.unwrap();
+    let _: String = aeval_async(&second, &format!("fetch('{url}').then(r => r.text())")).await;
+    assert_eq!(hits(), 2, "a new page's fetch reaches the backend");
+}
