@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `Element.select_option()` picks the options of a `<select>` by value or label, as Playwright's
+  does, and dispatches `input` and `change`.
 - The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
   links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
 

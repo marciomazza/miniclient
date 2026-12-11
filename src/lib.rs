@@ -266,6 +266,13 @@ impl Element {
         Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
     }
 
+    /// Select the `<select>` options whose value or label is in `values`, dispatch `input` and
+    /// `change`, and wait for the page to settle. Returns the selected values.
+    async fn select_option(&self, values: Vec<String>) -> PyResult<Vec<String>> {
+        let outcome = self.0.select_option(&values).await;
+        Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
+    }
+
     /// Focus the element and type `value` key by key with trusted keyboard events, and wait for
     /// the page to settle.
     #[pyo3(name = "type")]

@@ -336,3 +336,76 @@ async fn type_presses_a_trusted_key_per_character() {
     let value: String = eval(&page, "document.querySelector('#target').value").await;
     assert_eq!(value, "bc");
 }
+
+const SELECT_HTML: &str = "<select id='target'>
+      <option value='r'>Red</option><option value='g' selected>Green</option>
+      <option value='b'>Blue</option></select>
+    <select id='many' multiple>
+      <option value='r' selected>Red</option><option value='g'>Green</option>
+      <option value='b'>Blue</option></select>";
+
+#[tokio::test]
+async fn select_option_picks_by_value_or_label_and_dispatches_input_and_change() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, SELECT_HTML).await;
+    record(&page, &["input", "change"]).await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+
+    assert_eq!(target.select_option(&["b".into()]).await.unwrap(), ["b"]);
+    assert_eq!(target.select_option(&["Red".into()]).await.unwrap(), ["r"]);
+
+    let current: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(current, "r");
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, ["input:false", "change:false"].repeat(2));
+}
+
+#[tokio::test]
+async fn select_option_replaces_the_selection_of_a_multiple_select() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, SELECT_HTML).await;
+    let many = page.find("#many", None).await.unwrap().unwrap();
+
+    let picked = many
+        .select_option(&["Blue".into(), "g".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(picked, ["g", "b"]);
+    let selected: Vec<String> = eval(
+        &page,
+        "[...document.querySelector('#many').selectedOptions].map(o => o.value)",
+    )
+    .await;
+    assert_eq!(selected, ["g", "b"]);
+}
+
+#[tokio::test]
+async fn select_option_rejects_what_it_cannot_select() {
+    let mock = MockFetchBackend::new();
+    let html = format!(
+        "{SELECT_HTML}<input id='text'>
+         <select id='off' disabled><option>a</option></select>
+         <select id='gray'><option>a</option><option disabled>b</option></select>
+         <fieldset disabled><select id='fenced'><option>a</option></select></fieldset>
+         <select id='grouped'><option>a</option><optgroup disabled><option>b</option></optgroup>
+         </select>"
+    );
+    let page = page_with(&mock, &html).await;
+
+    for (selector, value, expected) in [
+        ("#text", "a", "Element is not a <select> element"),
+        ("#target", "Purple", "Options not found: Purple"),
+        ("#many", "Purple", "Options not found: Purple"),
+        ("#off", "a", "Element is not enabled"),
+        ("#gray", "b", "Option being selected is not enabled"),
+        ("#fenced", "a", "Element is not enabled"),
+        ("#grouped", "b", "Option being selected is not enabled"),
+    ] {
+        let target = page.find(selector, None).await.unwrap().unwrap();
+        let (_, message, _) = js_error(target.select_option(&[value.into()]).await.map(|_| None));
+        assert_eq!(message, expected, "{selector}");
+    }
+    let current: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(current, "g", "a failed select keeps the selection");
+}

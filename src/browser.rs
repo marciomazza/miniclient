@@ -146,6 +146,29 @@ const FILL_JS: &str = r#"function (value) {
   return true;
 }"#;
 
+/// The events are dispatched, not trusted: Servo fires trusted ones only from its own select
+/// popup, which the embedder would have to open and answer.
+const SELECT_OPTION_JS: &str = r#"function (wanted) {
+  if (this.tagName !== 'SELECT') throw new Error('Element is not a <select> element');
+  if (this.matches(':disabled')) throw new Error('Element is not enabled');
+  let remaining = wanted;
+  const picked = [];
+  for (const option of this.options) {
+    const matches = w => w === option.value || w === option.label;
+    if (!remaining.some(matches)) continue;
+    if (option.matches(':disabled')) throw new Error('Option being selected is not enabled');
+    picked.push(option);
+    remaining = this.multiple ? remaining.filter(w => !matches(w)) : [];
+    if (!remaining.length) break;
+  }
+  if (remaining.length) throw new Error(`Options not found: ${remaining.join(', ')}`);
+  this.selectedIndex = -1;
+  for (const option of picked) option.selected = true;
+  this.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+  this.dispatchEvent(new Event('change', {bubbles: true}));
+  return picked.map(option => option.value);
+}"#;
+
 const DEFAULT_EVENT_INIT_JS: &str = "{bubbles: true, cancelable: true}";
 
 /// Turns a matched `(handle, tagName)` pair into an `Element`, or `None` when nothing matched --
@@ -458,6 +481,17 @@ impl Element {
     pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
         self.read("this.focus()").await?;
         self.act(runtime::Action::Type(value.into())).await
+    }
+
+    /// Select the options of this `<select>` whose value or label is in `values`, replacing the
+    /// selection, then dispatch `input` and `change` and wait for the page to settle. Returns
+    /// the selected values.
+    pub async fn select_option(&self, values: &[String]) -> Result<Vec<String>, EvalError> {
+        let js = format!(
+            "({SELECT_OPTION_JS}).call(this, {})",
+            serde_json::json!(values)
+        );
+        decode(eval(&self.view, element_js(self.handle, &js), Wait::Settle).await?)
     }
 
     async fn act(&self, action: runtime::Action) -> Result<(), EvalError> {
