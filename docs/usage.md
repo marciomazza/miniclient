@@ -205,7 +205,8 @@ page.find("#tags").select_option(["red", "green"])   # a multiple <select>
 ```
 
 `type()` focuses the element and types the text key by key, with trusted `keydown`, `keypress`,
-`input` and `keyup` events, keeping the focus there:
+`input` and `keyup` events, keeping the focus there. An `<input>` not focused yet gets the text at
+its start, as Playwright's `press_sequentially()` does:
 
 ```python
 input.type("hello")
