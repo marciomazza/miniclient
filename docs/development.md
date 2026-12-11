@@ -37,8 +37,9 @@ patch stay apart.
 
 ### Setup
 
-`just servo-setup` fetches `servo.rev` into `servo/` without overwriting files already there,
-puts `servo-baseline` on `@` and marks it private. Run `jj new` and work on top.
+With an empty `@`, `just servo-setup` fetches `servo.rev` into `servo/` without overwriting
+files already there, puts `servo-baseline` on `@`, marks it private and starts a new empty `@`
+on top to work in.
 
 ### Before pushing
 
@@ -46,9 +47,10 @@ With an empty `@` (run `jj new`), `just servo-strip`:
 
 1. Shrinks the `servo-baseline` commit to the originals of the files later commits touch, and
    describes it as the public import.
-2. Puts every other tracked Servo file back into `@`, moving `servo-baseline` there.
+2. Puts every other tracked Servo file back into `@`, moving `servo-baseline` there, and starts
+   a new empty `@` on top.
 
-The disk stays the same. Push the commits below `@`, then keep working on top of it.
+The disk stays the same. Push the commits below `servo-baseline`, then keep working in `@`.
 
 ### Updating Servo
 

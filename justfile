@@ -23,6 +23,7 @@ servo-setup:
     #!/usr/bin/env bash
     set -euo pipefail
     [ ! -e .servo-git ] || { echo ".servo-git already exists" >&2; exit 1; }
+    [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
     mkdir -p servo
     export GIT_DIR=.servo-git
     git init -q
@@ -37,6 +38,7 @@ servo-setup:
     [ -z "$(git ls-files --deleted)" ] || { echo "checkout left files missing" >&2; exit 1; }
     jj bookmark set servo-baseline -r @
     jj config set --repo git.private-commits 'bookmarks(exact:"servo-baseline")'
+    jj new --quiet
 
 # Keeps only the originals later commits touch; untouched files move into @, disk unchanged.
 # Run before pushing: shrink the servo-baseline commit to the servo files mini changes.
@@ -57,6 +59,7 @@ servo-strip:
     jj --ignore-working-copy describe --quiet -r @ -m "Restore untracked servo files"
     jj --ignore-working-copy bookmark set --quiet servo-baseline -r @
     jj st
+    jj new --quiet
 
 # Untouched files take upstream as is, into the servo-baseline commit; touched ones merge in @.
 # Move servo.rev to rev (default: upstream main), merging upstream into the servo files mini changes.
