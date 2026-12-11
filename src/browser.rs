@@ -398,9 +398,15 @@ impl Element {
         Ok(())
     }
 
-    /// Dispatch a click `MouseEvent` and wait for the page to settle.
+    /// Click the element's center as a user would, with trusted pointer and mouse events,
+    /// focus and native activation, and wait for the page to settle. The events go to this
+    /// element even when another covers it.
     pub async fn click(&self) -> Result<(), EvalError> {
-        self.trigger("click", None).await
+        self.view
+            .send_act(self.handle, runtime::Action::Click)
+            .await
+            .unwrap_or_else(|_| Err(closed()))?;
+        Ok(())
     }
 
     /// Set the element's value, dispatch `change`, and wait for the page to settle.

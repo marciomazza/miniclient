@@ -3,7 +3,7 @@
 //! commands there and receives the answers on channels.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, OnceLock};
@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use dpi::PhysicalSize;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use servo::{
-    EventLoopWaker, JSValue, JavaScriptEvaluationError, LoadStatus, NavigationRequest,
-    RenderingContext, Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType,
-    UrlRequest, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView,
-    WebViewBuilder, WebViewDelegate,
+    EventLoopWaker, InputEvent, InputEventId, InputEventResult, JSValue, JavaScriptEvaluationError,
+    LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    NavigationRequest, RenderingContext, Servo, ServoBuilder, SiteData, SoftwareRenderingContext,
+    StorageType, UrlRequest, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse,
+    WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
@@ -95,6 +96,12 @@ enum Command {
         replace: bool,
         reply: oneshot::Sender<EvalOutcome>,
     },
+    Act {
+        view: ViewId,
+        element: i64,
+        action: Action,
+        reply: oneshot::Sender<EvalOutcome>,
+    },
     RegisterRustFunction {
         view: ViewId,
         name: String,
@@ -111,6 +118,13 @@ enum Command {
     Shutdown {
         reply: std::sync::mpsc::Sender<()>,
     },
+}
+
+/// What a user does to an element, delivered as trusted input events.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Action {
+    /// Move the mouse to the element's center, then press and release the primary button.
+    Click,
 }
 
 /// The engine thread's command channel, started on first use. The thread lives as long as the
@@ -340,6 +354,19 @@ async fn handle(command: Command) {
             .await;
             reply.send(outcome).ok();
         }
+        Command::Act {
+            view: id,
+            element,
+            action,
+            reply,
+        } => {
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.act(element, action)).await
+            }
+            .await;
+            reply.send(outcome).ok();
+        }
         Command::RegisterRustFunction {
             view: id,
             name,
@@ -414,6 +441,7 @@ async fn open_view(
         loads_expected: Cell::new(1),
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
+        inputs_handled: RefCell::default(),
         closed: watch::Sender::new(false),
         crashed: watch::Sender::new(None),
     });
@@ -590,6 +618,79 @@ impl View {
         Ok(None)
     }
 
+    /// Delivers `action` to the element `__mini.ref` handed out as `element`, straight to it
+    /// without hit testing, and waits for the page to settle.
+    async fn act(&self, element: i64, action: Action) -> EvalOutcome {
+        let script = format!(
+            "(() => {{
+              const el = __mini.deref({element});
+              if (!el) return null;
+              const box = el.getBoundingClientRect();
+              return [el, box.x + box.width / 2, box.y + box.height / 2];
+            }})()"
+        );
+        let found = self.evaluate(&script).await?;
+        // `deref` answers null for an element no longer in the document.
+        if found == JSValue::Null {
+            return Err(EvalError::Other(format!(
+                "Element not found (handle {element})"
+            )));
+        }
+        let JSValue::Array(found) = found else {
+            return Err(EvalError::Other(format!("unexpected element {found:?}")));
+        };
+        let [
+            JSValue::Element(target),
+            JSValue::Number(x),
+            JSValue::Number(y),
+        ] = found.as_slice()
+        else {
+            return Err(EvalError::Other(format!("unexpected element {found:?}")));
+        };
+        let point = WebViewPoint::Page(euclid::Point2D::new(*x as f32, *y as f32));
+        let events = match action {
+            Action::Click => {
+                let button = |action| {
+                    InputEvent::MouseButton(MouseButtonEvent::new(
+                        action,
+                        MouseButton::Primary,
+                        point,
+                    ))
+                };
+                vec![
+                    InputEvent::MouseMove(MouseMoveEvent::new(point)),
+                    button(MouseButtonAction::Down),
+                    button(MouseButtonAction::Up),
+                ]
+            }
+        };
+        self.send_input(events, target).await?;
+        self.settle().await?;
+        Ok(None)
+    }
+
+    /// Sends `events` to the element with WebDriver id `target` and waits until Servo has
+    /// handled them all.
+    async fn send_input(&self, events: Vec<InputEvent>, target: &str) -> Result<(), EvalError> {
+        let ids: Vec<InputEventId> = events
+            .into_iter()
+            .map(|event| {
+                self.webview
+                    .notify_input_event_on_element(event, target.to_owned())
+            })
+            .collect();
+        let outcome = poll_until("the page never handled the input", async || {
+            let handled = self.delegate.inputs_handled.borrow();
+            Ok(ids.iter().all(|id| handled.contains(id)).then_some(()))
+        })
+        .await;
+        let mut handled = self.delegate.inputs_handled.borrow_mut();
+        ids.iter().for_each(|id| {
+            handled.remove(id);
+        });
+        outcome
+    }
+
     /// Waits for the navigation under way to settle, failing if its document load failed.
     async fn finish_navigation(&self) -> Result<(), EvalError> {
         self.settle().await?;
@@ -614,6 +715,8 @@ struct Delegate {
     /// Why the last main-frame load failed, for `navigate` to raise.
     navigation_error: RefCell<Option<String>>,
     next_request: Cell<u64>,
+    /// Input events Servo has finished with, until the action that sent them takes them back.
+    inputs_handled: RefCell<HashSet<InputEventId>>,
     /// Wakes the page's fetches in flight when it closes, so none outlives it.
     closed: watch::Sender<bool>,
     /// Why the page's script thread panicked, once it has.
@@ -725,6 +828,15 @@ impl WebViewDelegate for Delegate {
                 .join(";");
             webview.evaluate_javascript(&script, |_| {});
         }
+    }
+
+    fn notify_input_event_handled(
+        &self,
+        _webview: WebView,
+        id: InputEventId,
+        _result: InputEventResult,
+    ) {
+        self.inputs_handled.borrow_mut().insert(id);
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
@@ -919,6 +1031,19 @@ impl Handle {
             view: self.view,
             url: url.to_string(),
             replace,
+            reply,
+        });
+        rx
+    }
+
+    /// Delivers `action` to the element `__mini.ref` handed out as `element`, and waits for the
+    /// page to settle.
+    pub(crate) fn send_act(&self, element: i64, action: Action) -> oneshot::Receiver<EvalOutcome> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Act {
+            view: self.view,
+            element,
+            action,
             reply,
         });
         rx
