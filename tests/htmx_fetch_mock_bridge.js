@@ -41,6 +41,12 @@
             // actual fetch time, not at registration time — handled entirely on the JS
             // side in fetch() below, bypassing the Python-backed httpx transport.
             this.functionMocks = [];
+            // Requests the backend holds until `next()` releases them.
+            this.sequentialMocks = [];
+            // Requests the backend answers at once, each until its body has arrived.
+            this.answering = new Set();
+            this._answeringMs = 0;
+            this._answeringSince = 0;
         }
 
         reset() {
@@ -48,6 +54,7 @@
             this.calls = [];
             this.pendingRequests = [];
             this.functionMocks = [];
+            this.sequentialMocks = [];
         }
 
         mockResponse(method, urlPattern, response, options) {
@@ -151,6 +158,10 @@
             const body = typeof response === "string" ? response : JSON.stringify(response);
             const patternStr = toPatternStr(urlPattern);
 
+            this.sequentialMocks.push({
+                method: method.toUpperCase(),
+                regex: new RegExp(patternStr),
+            });
             const seqId = __mini_fm_register_seq({
                 method: method.toUpperCase(),
                 urlPattern: patternStr,
@@ -170,6 +181,24 @@
                     return 0;
                 },
             };
+        }
+
+        // How long, in all, some answer has been on its way.
+        answeringMs() {
+            const current = this.answering.size ? performance.now() - this._answeringSince : 0;
+            return this._answeringMs + current;
+        }
+
+        // Matches as `url_matches` in htmx_fetch_mock.rs does: the full URL, then the part
+        // after the host, then that without its leading slash.
+        _gated(method, url) {
+            const { href, origin } = new URL(String(url), document.baseURI);
+            const relative = href.slice(origin.length);
+            return this.sequentialMocks.some(
+                (mock) =>
+                    mock.method === method &&
+                    [href, relative, relative.replace(/^\/+/, "")].some((u) => mock.regex.test(u)),
+            );
         }
 
         getCalls() {
@@ -195,7 +224,23 @@
                     return this._resolveFunctionMock(mock, options.signal);
                 }
             }
-            return _origFetch(url, options);
+            const response = _origFetch(url, options);
+            if (!this._gated(options.method, url)) {
+                const signal = options.signal;
+                const arrived = Promise.race([
+                    // Reads a clone, so the page still gets the whole body.
+                    response.then((r) => r.clone().arrayBuffer()),
+                    new Promise((r) => signal?.addEventListener("abort", r, { once: true })),
+                ]).catch(() => {});
+                if (this.answering.size === 0) this._answeringSince = performance.now();
+                this.answering.add(arrived);
+                arrived.then(() => {
+                    this.answering.delete(arrived);
+                    if (this.answering.size === 0)
+                        this._answeringMs += performance.now() - this._answeringSince;
+                });
+            }
+            return response;
         }
 
         async _resolveFunctionMock(mock, signal) {
