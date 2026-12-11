@@ -8,7 +8,7 @@ async def test_cookie_survives_auto_followed_redirect() -> None:
     # The 302 is followed hop by hop in the page, so the redirected leg must carry the cookie
     # from the page's jar like the first one. Pytest-only: cargo tests mock the backend, which
     # has no WSGI app to answer the second hop (the rest of cookie handling lives in
-    # tests/browser_cookies.rs).
+    # tests/integration/browser_cookies.rs).
     def _app(environ: WSGIEnvironment, start_response: StartResponse):
         if environ["PATH_INFO"] == "/submit" and environ["REQUEST_METHOD"] == "POST":
             start_response("302 Found", [("Location", "/echo")])

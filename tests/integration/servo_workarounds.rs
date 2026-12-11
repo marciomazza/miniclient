@@ -1,7 +1,7 @@
 //! Regression tests for the Servo prefs and patches mini relies on. Each asserts the web-facing
 //! behaviour, so it keeps passing whether that behaviour comes from a pref, a patch or upstream.
 
-mod common;
+use crate::common;
 
 use common::{EvalExt, Page, page};
 use serde_json::json;
@@ -130,7 +130,12 @@ fn log_nodes_to_stderr() {
 #[test]
 fn logged_nodes_read_as_chrome_describes_them() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "log_nodes_to_stderr", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "servo_workarounds::log_nodes_to_stderr",
+            "--ignored",
+            "--nocapture",
+        ])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);

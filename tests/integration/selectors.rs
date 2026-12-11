@@ -1,7 +1,7 @@
 //! Selectors a browser accepts in `querySelectorAll` even where they can never match a node,
 //! so a page using them gets an empty result, not a `SyntaxError`.
 
-mod common;
+use crate::common;
 
 use common::EvalExt;
 

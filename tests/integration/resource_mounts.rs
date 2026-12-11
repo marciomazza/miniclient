@@ -2,7 +2,7 @@
 //! `<script src>` and `fetch()` reach files without a server.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

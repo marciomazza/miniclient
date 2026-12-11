@@ -2,7 +2,7 @@
 //! host ops installed. Assertions are on the raw JSON text `Page::eval` returns, not a decoded
 //! value.
 
-mod common;
+use crate::common;
 
 use common::{EvalExt, js_error, page, refusal};
 

@@ -4,7 +4,7 @@
 //! All requests target the page's own origin (`http://localhost/`), so no CORS rule decides
 //! the outcome; those rules are Servo's, not something this suite is testing.
 
-mod common;
+use crate::common;
 
 use _miniclient::browser::Page;
 use common::aeval_async;

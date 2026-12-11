@@ -1,9 +1,9 @@
 //! Cookie handling over `fetch()` (Servo's cookie jar), driven
 //! through `browser::Page`/`MockFetchBackend` -- no real WSGI app, httpx, or pyo3 involved.
 //! The WSGI-specific case only exercised fetch-backend-agnostic `goto()`/`find()` plumbing,
-//! already covered by `tests/browser_navigation.rs`'s `goto_loads_head_and_body` et al.
+//! already covered by `tests/integration/browser_navigation.rs`'s `goto_loads_head_and_body` et al.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

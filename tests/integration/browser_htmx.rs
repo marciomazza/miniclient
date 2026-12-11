@@ -3,7 +3,7 @@
 //! mount and `MockFetchBackend` -- no pyo3/Python involved.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

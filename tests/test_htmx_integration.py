@@ -26,7 +26,8 @@ async def htmx_browser() -> AsyncIterator[AsyncBrowser]:
 # ---------------------------------------------------------------------------
 # AsyncPage as context manager -- pyo3/Python facade's own `with`/`async with` protocol, not
 # reachable through browser::Page/Element (cargo test coverage of the underlying htmx/click/
-# goto behavior lives in tests/browser_htmx.rs and tests/browser_navigation.rs).
+# goto behavior lives in tests/integration/browser_htmx.rs and
+# tests/integration/browser_navigation.rs).
 # ---------------------------------------------------------------------------
 
 

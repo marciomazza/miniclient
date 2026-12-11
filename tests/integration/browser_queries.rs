@@ -2,7 +2,7 @@
 //! and global-scope semantics -- driven directly by `tokio::test`, no pyo3/Python involved.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use crate::common;
 
 use _miniclient::browser::Page;
 use _miniclient::runtime::Wait;

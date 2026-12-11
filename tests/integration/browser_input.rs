@@ -1,7 +1,7 @@
 //! `Element` actions as user input: trusted events, focus and Servo's native activation.
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use crate::common;
 
 use _miniclient::browser::Page;
 use _miniclient::runtime::Wait;
