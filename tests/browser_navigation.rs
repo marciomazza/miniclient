@@ -740,3 +740,31 @@ async fn replace_state_replaces_the_current_entry_behind_older_ones() {
     assert_eq!(traverse(&page, -3).await, "/start null");
     assert_eq!(traverse(&page, 1).await, r#"/one {"n":1}"#);
 }
+
+/// A state holding an `ImageData` keeps it across back and forward, as the serialized bytes
+/// alone don't carry it.
+#[tokio::test]
+async fn a_state_with_image_data_survives_back_and_forward() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/start", "<canvas></canvas>");
+    let page = common::page_at(
+        HashMap::new(),
+        Arc::new(mock.clone()),
+        "http://localhost/start",
+    )
+    .await;
+
+    arun_async(
+        &page,
+        "const img = document.querySelector('canvas').getContext('2d').createImageData(2, 3);
+         history.pushState({img}, '', '/one');
+         history.pushState({img, n: 2}, '', '/two')",
+    )
+    .await;
+
+    let image_size = "history.state.img.width + 'x' + history.state.img.height";
+    assert_eq!(traverse(&page, -1).await, r#"/one {"img":{}}"#);
+    assert_eq!(eval_str(&page, image_size).await, "2x3");
+    assert_eq!(traverse(&page, 1).await, r#"/two {"img":{},"n":2}"#);
+    assert_eq!(eval_str(&page, image_size).await, "2x3");
+}
