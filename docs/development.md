@@ -16,6 +16,52 @@ just servo-setup                 # fetches the rest of Servo into servo/, requir
 ./scripts/setup-vendor-htmx.sh   # clones htmx into vendor/htmx and fetches chai, for the tests
 ```
 
+## Servo checkout
+
+`servo/` is a flat checkout of the Servo commit in `servo.rev`, versioned with jj inside this
+repo. Its git metadata lives in `.servo-git`, apart from ours. `.gitignore` decides which parts of
+`servo/` jj tracks: `servo/components`, plus the upstream files mini patches and the WPT tests
+it adds elsewhere.
+
+History keeps the Servo files in two places:
+
+- **Public:** an import commit with the upstream originals of the files mini changes, then
+  mini's patches on top of it.
+- **Private:** the commit under the `servo-baseline` bookmark holds every other tracked Servo
+  file. Building needs them on disk, but they are not ours to publish.
+  `git.private-commits` makes jj refuse to push it.
+
+To start tracking another upstream file outside `servo/components`, put its original in the
+`servo-baseline` commit first, then commit mini's change on top, so the original and the
+patch stay apart.
+
+### Setup
+
+`just servo-setup` fetches `servo.rev` into `servo/` without overwriting files already there,
+puts `servo-baseline` on `@` and marks it private. Run `jj new` and work on top.
+
+### Before pushing
+
+With an empty `@` (run `jj new`), `just servo-strip`:
+
+1. Shrinks the `servo-baseline` commit to the originals of the files later commits touch, and
+   describes it as the public import.
+2. Puts every other tracked Servo file back into `@`, moving `servo-baseline` there.
+
+The disk stays the same. Push the commits below `@`, then keep working on top of it.
+
+### Updating Servo
+
+With an empty `@`, `just servo-update [rev]` moves `servo.rev` to `rev`, upstream `main` by
+default. jj merges the upstream diff into the patched files, and the result is split:
+
+- Files mini never touched take the upstream version in the `servo-baseline` commit.
+- Touched files, including the ones already public, get the merge in `@`. Conflicts show up
+  there.
+
+Resolve the conflicts, build and run the tests, `just servo-wpt` over the affected
+directories, and `just servo-strip` before pushing.
+
 ## Linting
 
 We use [prek](https://prek.j178.dev) for linting and formatting.
