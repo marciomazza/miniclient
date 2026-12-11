@@ -1,7 +1,7 @@
 //! `FormData`: which form controls it collects and its `URLSearchParams`
 //! serialisation.
 
-mod common;
+use crate::common;
 
 use common::{EvalExt, Page, page};
 

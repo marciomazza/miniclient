@@ -2,7 +2,7 @@
 //! statuses, bodies and headers, JS observes exactly what the mock was given. Each `proptest!`
 //! case builds a fresh page + mock.
 
-mod common;
+use crate::common;
 
 use std::collections::HashSet;
 

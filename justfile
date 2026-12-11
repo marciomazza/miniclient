@@ -15,7 +15,7 @@ test: test-rust test-py
 
 # Rewrite python/miniclient/MPL_NOTICE.md and THIRD_PARTY_NOTICE.md after a Cargo.lock change.
 notice:
-    UPDATE_NOTICE=1 cargo nextest run --test third_party_notice
+    UPDATE_NOTICE=1 cargo nextest run --test integration third_party_notice::
 
 # Git metadata lives in .servo-git so jj can track files in servo/; existing files win.
 # Flat checkout of servo.rev into servo/, never overwriting files already there.

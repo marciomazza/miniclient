@@ -2,7 +2,7 @@
 //! backend's requests and responses. The rules themselves are Servo's, covered by its WPT run.
 //! The page is at `http://app.example.com/`.
 
-mod common;
+use crate::common;
 
 use common::EvalExt;
 use common::fetch_mock::{MockFetchBackend, page_with_mock};

@@ -6,7 +6,7 @@ from miniclient.browser import AsyncBrowser
 from miniclient.wsgi import WSGITransport
 
 # Exercises the WSGITransport adapter itself (WSGI app -> httpx), not generic fetch-backend-to-
-# browser plumbing -- that's already covered by tests/browser_navigation.rs against
+# browser plumbing -- that's already covered by tests/integration/browser_navigation.rs against
 # MockFetchBackend. WSGITransport has no Rust equivalent to port to.
 
 

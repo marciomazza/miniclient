@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::EvalExt;
 use common::fetch_mock::{MockFetchBackend, page_with_mock};
