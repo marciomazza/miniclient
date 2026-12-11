@@ -49,8 +49,9 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
 ## Runtime stack
 
 - **Servo** is the browser engine: DOM, style, layout and JS (SpiderMonkey).
-  `servo/` is a flat checkout of `servo.rev` carrying mini's patches (`just servo-setup`,
-  `servo-update`, `servo-wpt`). One process-wide Servo runs on a thread of its own
+  `servo/` is a flat checkout of `servo.rev` carrying mini's patches; read
+  [docs/development.md#servo-checkout](docs/development.md#servo-checkout) before touching it,
+  committing to it or pushing. One process-wide Servo runs on a thread of its own
   (`src/runtime.rs`), and each `Page` in `src/browser.rs` is one `WebView`.
 - `src/mini.js` is injected into every page as a user script, with the helpers the evals use.
 - **htmx** runs in the page like any other script. Every request the page makes reaches the
