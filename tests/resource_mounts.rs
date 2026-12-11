@@ -104,3 +104,32 @@ fn nested_mount_wins_over_its_parent() {
     ]);
     assert_eq!(fetch_status(&page, "http://localhost/a/b/x.js"), 200);
 }
+
+/// A module's relative `import` resolves against the module's own URL, under the same mount.
+#[test]
+fn module_script_imports_relative_to_its_own_url() {
+    let dir = std::env::temp_dir().join(format!("miniclient-rel-import-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib/helper.js"), b"export const value = 1;").unwrap();
+    std::fs::write(
+        dir.join("entry.js"),
+        b"import { value } from './lib/helper.js'; window.__ran = value;",
+    )
+    .unwrap();
+    let page = common::mounted_page(HashMap::from([(
+        "http://localhost/ext/".into(),
+        dir.clone(),
+    )]));
+    let ran = page.eval_promise::<i64>(
+        "new Promise((resolve, reject) => {
+           const script = document.createElement('script');
+           script.type = 'module';
+           script.src = 'http://localhost/ext/entry.js';
+           script.onload = () => resolve(window.__ran);
+           script.onerror = () => reject(new Error('module failed to load'));
+           document.head.append(script);
+         })",
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(ran, 1);
+}
