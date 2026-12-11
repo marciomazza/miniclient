@@ -3158,6 +3158,7 @@ dependencies = [
  "glob",
  "http",
  "libc",
+ "log",
  "percent-encoding",
  "proptest",
  "pyo3",
