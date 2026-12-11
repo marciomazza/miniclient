@@ -58,6 +58,7 @@ nav = [
   { "Usage" = "usage.md" },
   { "Development" = "development.md" },
   { "Architecture" = "architecture.md" },
+  { "Known regressions" = "known-regressions.md" },
 ]
 
 # With the "extra_css" option you can add your own CSS styling to customize
