@@ -137,10 +137,78 @@
         }
     };
 
+    // Servo does not invalidate `:has()` after a DOM or form-state change, so an eval reading
+    // style or layout would see the stale result. Before an eval, a change since the last one
+    // forces a full restyle, but only when a `:has()` rule exists, since that costs a cascade.
+    let changed = false;
+    const markChanged = () => (changed = true);
+    const observer = new MutationObserver(markChanged);
+    observer.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+    });
+    // State that `:checked`, `:focus`, `:target` and the like read, which no mutation reports.
+    for (const type of ["input", "change", "focusin", "focusout", "reset", "toggle"])
+        addEventListener(type, markChanged, { capture: true });
+    for (const [proto, names] of [
+        [HTMLInputElement.prototype, ["checked", "indeterminate", "value"]],
+        [HTMLSelectElement.prototype, ["selectedIndex", "value"]],
+        [HTMLOptionElement.prototype, ["selected"]],
+        [HTMLTextAreaElement.prototype, ["value"]],
+    ]) {
+        for (const name of names) {
+            const { set, ...descriptor } = Object.getOwnPropertyDescriptor(proto, name);
+            Object.defineProperty(proto, name, {
+                ...descriptor,
+                set(value) {
+                    markChanged();
+                    set.call(this, value);
+                },
+            });
+        }
+    }
+    const containsHas = (rules) => {
+        for (const rule of rules) {
+            if (/:has\(/i.test(rule.selectorText ?? "")) return true;
+            // Servo does not expose an imported sheet's rules.
+            if (rule instanceof CSSImportRule) return true;
+            if (rule.cssRules && containsHas(rule.cssRules)) return true;
+        }
+        return false;
+    };
+    // shortcut: watches the document only, not shadow trees; extend if a test needs one.
+    const usesHas = () =>
+        [...document.styleSheets, ...document.adoptedStyleSheets].some((sheet) => {
+            try {
+                return containsHas(sheet.cssRules);
+            } catch {
+                // A cross-origin sheet hides its rules; assume the worst.
+                return true;
+            }
+        });
+    // Any change to the sheet list makes Servo rebuild the author cascade and restyle the
+    // whole document, so a universal rule is as cheap as one aimed at the `:has()` subjects.
+    const restyleSheet = new CSSStyleSheet();
+    restyleSheet.replaceSync("* {}");
+    // `:target` follows the URL, and `hashchange` may not have fired yet when the next eval runs.
+    let url = location.href;
+    const restyleIfChanged = () => {
+        if (!(changed || observer.takeRecords().length || url !== location.href)) return;
+        changed = false;
+        url = location.href;
+        if (!usesHas()) return;
+        const adopted = document.adoptedStyleSheets;
+        document.adoptedStyleSheets = [...adopted, restyleSheet];
+        document.adoptedStyleSheets = adopted;
+    };
+
     // Evals cross as JSON text. A promise answer is parked here and collected by `take`.
     const pending = new Map();
     let seq = 0;
     const run = (source, awaitPromise) => {
+        restyleIfChanged();
         let value;
         try {
             // Indirect, so the script runs at global scope like a separate `<script>`.
