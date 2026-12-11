@@ -35,15 +35,16 @@ servo-setup:
     # Exits non-zero when it skips existing files, so check for missing ones instead.
     git checkout-index -a -q || true
     [ -z "$(git ls-files --deleted)" ] || { echo "checkout left files missing" >&2; exit 1; }
-    jj config set --repo git.private-commits 'description(glob:"SERVO-FULL*")'
+    jj bookmark set servo-baseline -r @
+    jj config set --repo git.private-commits 'bookmarks(exact:"servo-baseline")'
 
 # Keeps only the originals later commits touch; untouched files move into @, disk unchanged.
-# Run before pushing: shrink the SERVO-FULL commit to the servo files mini changes.
+# Run before pushing: shrink the servo-baseline commit to the servo files mini changes.
 servo-strip:
     #!/usr/bin/env bash
     set -euo pipefail
-    full=$(jj log --no-graph -r '::@- & description(glob:"SERVO-FULL*")' -T 'change_id ++ "\n"')
-    [ "$(echo "$full" | wc -w)" = 1 ] || { echo "need exactly one SERVO-FULL ancestor of @, got: $full" >&2; exit 1; }
+    full=$(jj log --no-graph -r 'servo-baseline & ::@-' -T change_id)
+    [ -n "$full" ] || { echo "servo-baseline must be an ancestor of @" >&2; exit 1; }
     [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
     old=$(jj log --no-graph -r @ -T commit_id)
     rev=$(jj file show -r "$full" servo.rev | cut -c1-12)
@@ -53,17 +54,18 @@ servo-strip:
     jj --ignore-working-copy describe --quiet -r "$full" -m "Import the servo files mini changes, as of $rev"
     jj --ignore-working-copy abandon --quiet "$full & empty()"
     jj --ignore-working-copy restore --quiet --from "$old" --into @ servo/components
-    jj --ignore-working-copy describe --quiet -r @ -m "SERVO-FULL restore untracked servo components"
+    jj --ignore-working-copy describe --quiet -r @ -m "Restore untracked servo components"
+    jj --ignore-working-copy bookmark set --quiet servo-baseline -r @
     jj st
 
-# Untouched files take upstream as is, into the SERVO-FULL commit; touched ones merge in @.
+# Untouched files take upstream as is, into the servo-baseline commit; touched ones merge in @.
 # Move servo.rev to rev (default: upstream main), merging upstream into the servo files mini changes.
 servo-update rev="main":
     #!/usr/bin/env bash
     set -euo pipefail
     export GIT_DIR=.servo-git
-    full=$(jj log --no-graph -r '::@- & description(glob:"SERVO-FULL*")' -T 'change_id ++ "\n"')
-    [ "$(echo "$full" | wc -w)" = 1 ] || { echo "need exactly one SERVO-FULL ancestor of @, got: $full" >&2; exit 1; }
+    full=$(jj log --no-graph -r 'servo-baseline & ::@-' -T change_id)
+    [ -n "$full" ] || { echo "servo-baseline must be an ancestor of @" >&2; exit 1; }
     [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
     old=$(cat servo.rev)
     git fetch -q --depth 1 origin "{{rev}}"
