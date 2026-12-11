@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use crate::runtime::{EvalError, EvalOutcome, Wait};
 
 pub mod browser;
+mod headed;
 pub mod ops;
 pub mod runtime;
 
@@ -311,9 +312,24 @@ impl Element {
     }
 }
 
+/// Make this thread, the main one, serve the windows `MINI_HEADED` asks for; answers whether it
+/// does. It must then call `pump_windows` every few milliseconds.
+#[pyfunction]
+fn serve_windows() -> PyResult<bool> {
+    headed::serve().map_err(PyRuntimeError::new_err)
+}
+
+/// Open the windows pages asked for, close those of closed pages and serve the rest's events.
+#[pyfunction]
+fn pump_windows() {
+    headed::pump();
+}
+
 #[pymodule]
 fn _miniclient(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JavaScriptError", m.py().get_type::<JavaScriptError>())?;
+    m.add_function(wrap_pyfunction!(serve_windows, m)?)?;
+    m.add_function(wrap_pyfunction!(pump_windows, m)?)?;
     m.add_class::<Page>()?;
     m.add_class::<Browser>()?;
     m.add_class::<Element>()

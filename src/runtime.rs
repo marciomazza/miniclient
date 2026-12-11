@@ -23,6 +23,7 @@ use servo::{
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
 
+use crate::headed::{self, PageWindow};
 use crate::ops::{self, FetchRequest};
 
 /// What a script produced, as JSON text, or nothing at all for `undefined`/`null`.
@@ -112,6 +113,10 @@ enum Command {
     },
     ClearSiteData {
         reply: std::sync::mpsc::Sender<()>,
+    },
+    Pause {
+        duration: Duration,
+        reply: oneshot::Sender<()>,
     },
     Close {
         view: ViewId,
@@ -425,6 +430,10 @@ async fn handle(command: Command) {
             manager.clear_site_data(&sites, StorageType::Local);
             reply.send(()).ok();
         }
+        Command::Pause { duration, reply } => {
+            tokio::time::sleep(duration).await;
+            reply.send(()).ok();
+        }
         Command::Shutdown { .. } => unreachable!("the engine loop handles Shutdown itself"),
         Command::Close { view: id, reply } => {
             remove_view(id);
@@ -457,8 +466,24 @@ async fn open_view(
     url: Option<Url>,
 ) -> Result<Handle, EvalError> {
     let engine = engine();
+    let window = match headed::request_window() {
+        Some(opening) => Some(
+            tokio::time::timeout(TIMEOUT, opening)
+                .await
+                .map_err(|_| EvalError::Other("no thread opened the page's window".into()))?
+                .map_err(|_| closed())?
+                .into_window()
+                .map_err(|e| EvalError::Other(format!("the page's window did not open: {e}")))?,
+        ),
+        None => None,
+    };
+    let rendering = window.as_ref().map_or_else(
+        || engine.rendering.clone(),
+        |window| window.rendering.clone(),
+    );
     let delegate = Rc::new_cyclic(|me| Delegate {
         me: me.clone(),
+        window_rendering: window.as_ref().map(|window| window.rendering.clone()),
         mounts,
         backend,
         rust_functions: RefCell::default(),
@@ -472,13 +497,23 @@ async fn open_view(
         closed: watch::Sender::new(false),
         crashed: watch::Sender::new(None),
     });
-    let webview = WebViewBuilder::new(&engine.servo, engine.rendering.clone())
+    let mut builder = WebViewBuilder::new(&engine.servo, rendering)
         .delegate(delegate.clone())
         .user_content_manager(engine.user_content.clone())
         // Opening straight at the first URL keeps about:blank out of history.
-        .url(url.unwrap_or_else(blank_url))
-        .build();
-    let view = Rc::new(View { webview, delegate });
+        .url(url.unwrap_or_else(blank_url));
+    if let Some(window) = &window {
+        builder = builder.hidpi_scale_factor(euclid::Scale::new(window.scale));
+    }
+    let webview = builder.build();
+    if window.is_some() {
+        webview.show();
+    }
+    let view = Rc::new(View {
+        webview,
+        delegate,
+        _window: window,
+    });
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
@@ -492,6 +527,8 @@ async fn open_view(
 struct View {
     webview: WebView,
     delegate: Rc<Delegate>,
+    /// Kept by the view, not its delegate, which Servo may hold on to after the page closes.
+    _window: Option<PageWindow>,
 }
 
 /// What `__mini.run`/`__mini.take` answer, as JSON.
@@ -740,6 +777,8 @@ impl View {
 struct Delegate {
     /// Itself, for the fetch tasks that outlive a `load_web_resource` call.
     me: Weak<Delegate>,
+    /// What the page's window shows, in a headed run.
+    window_rendering: Option<Rc<dyn RenderingContext>>,
     mounts: HashMap<String, PathBuf>,
     backend: Option<Backend>,
     rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
@@ -764,6 +803,13 @@ impl Delegate {
 }
 
 impl WebViewDelegate for Delegate {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        if let Some(rendering) = &self.window_rendering {
+            webview.paint();
+            rendering.present();
+        }
+    }
+
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         let request = load.request();
         let url = request.url.as_url().clone();
@@ -1042,6 +1088,13 @@ pub(crate) fn open(
         url,
         reply,
     });
+    rx
+}
+
+/// Waits `duration` on the engine thread, which keeps every page, and its window, running.
+pub(crate) fn pause(duration: Duration) -> oneshot::Receiver<()> {
+    let (reply, rx) = oneshot::channel();
+    send(Command::Pause { duration, reply });
     rx
 }
 

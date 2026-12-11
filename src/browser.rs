@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
 
+use crate::headed;
 use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
 
 /// `[__mini.ref(el), el.tagName]`, or `[null, null]` when nothing matched -- the wire shape
@@ -97,6 +98,15 @@ async fn eval(view: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome
 
 fn closed() -> EvalError {
     EvalError::Other("the runtime is closed".into())
+}
+
+/// Holds still for `MINI_SLOWMO_MS` after a page action, so a run can be followed by eye.
+async fn slowmo() -> Result<(), EvalError> {
+    let duration = headed::slowmo().map_err(EvalError::Other)?;
+    if !duration.is_zero() {
+        runtime::pause(duration).await.map_err(|_| closed())?;
+    }
+    Ok(())
 }
 
 /// `dispatchEvent` needs the right constructor to see type-specific fields (e.g. `key` on a
@@ -273,6 +283,7 @@ impl Browser {
             .lock()
             .expect("pages mutex poisoned")
             .push(page.view);
+        slowmo().await?;
         Ok(page)
     }
 
@@ -281,6 +292,8 @@ impl Browser {
     pub fn close(&self) {
         let pages = std::mem::take(&mut *self.pages.lock().expect("pages mutex poisoned"));
         pages.into_iter().for_each(runtime::close);
+        // Closes their windows now, not on the next pump, which may never come.
+        headed::pump();
     }
 }
 
@@ -306,6 +319,7 @@ impl Page {
     /// Cannot return before the page is gone. Closing twice is harmless.
     pub fn close(&self) {
         runtime::close(self.view);
+        headed::pump();
     }
 
     /// Evaluate `source` as a top-level script against `globalThis`.
@@ -363,7 +377,7 @@ impl Page {
             .send_navigate(url, false)
             .await
             .unwrap_or_else(|_| Err(closed()))?;
-        Ok(())
+        slowmo().await
     }
 }
 
@@ -459,14 +473,15 @@ impl Element {
         };
         let js = dispatch_js(self.handle, event, &event_init_js, "");
         eval(&self.view, js, Wait::Settle).await?;
-        Ok(())
+        slowmo().await
     }
 
     /// Click the element's center as a user would, with trusted pointer and mouse events,
     /// focus and native activation, and wait for the page to settle. The events go to this
     /// element even when another covers it.
     pub async fn click(&self) -> Result<(), EvalError> {
-        self.act(runtime::Action::Click).await
+        self.act(runtime::Action::Click).await?;
+        slowmo().await
     }
 
     /// Fill the element as a user would and wait for the page to settle: text is typed over
@@ -482,7 +497,7 @@ impl Element {
             let blur_js = format!("__mini.deref({})?.blur()", self.handle);
             eval(&self.view, blur_js, Wait::Settle).await?;
         }
-        Ok(())
+        slowmo().await
     }
 
     /// Focus the element and type `value` into it key by key, with trusted keyboard events,
@@ -490,7 +505,8 @@ impl Element {
     /// composition. An `<input>` not focused yet gets the text at its start, as in Playwright.
     pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
         self.read(FOCUS_AT_START_JS).await?;
-        self.act(runtime::Action::Type(value.into())).await
+        self.act(runtime::Action::Type(value.into())).await?;
+        slowmo().await
     }
 
     /// Select the options of this `<select>` whose value or label is in `values`, replacing the
@@ -501,7 +517,9 @@ impl Element {
             "({SELECT_OPTION_JS}).call(this, {})",
             serde_json::json!(values)
         );
-        decode(eval(&self.view, element_js(self.handle, &js), Wait::Settle).await?)
+        let selected = decode(eval(&self.view, element_js(self.handle, &js), Wait::Settle).await?)?;
+        slowmo().await?;
+        Ok(selected)
     }
 
     async fn act(&self, action: runtime::Action) -> Result<(), EvalError> {
@@ -523,7 +541,7 @@ impl Element {
             Wait::Settle,
         )
         .await?;
-        Ok(())
+        slowmo().await
     }
 }
 
