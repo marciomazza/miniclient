@@ -428,6 +428,7 @@ async fn handle(command: Command) {
                 .collect();
             let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
             manager.clear_site_data(&sites, StorageType::Local);
+            engine.servo.network_manager().clear_cache();
             reply.send(()).ok();
         }
         Command::Pause { duration, reply } => {
@@ -1153,9 +1154,10 @@ impl Handle {
     }
 }
 
-/// Empties the cookie jar and `localStorage`; `sessionStorage` already belongs to each WebView.
-// shortcut: Servo keeps this storage for every WebView, so this clears every page's at once;
-// upgrade when Servo partitions storage per WebView.
+/// Empties the cookie jar, `localStorage` and the HTTP cache; `sessionStorage` already belongs
+/// to each WebView.
+// shortcut: Servo keeps this state for every WebView, so this clears every page's at once;
+// upgrade when Servo partitions this state per WebView.
 pub(crate) fn clear_site_data() {
     let (reply, rx) = std::sync::mpsc::channel();
     send(Command::ClearSiteData { reply });

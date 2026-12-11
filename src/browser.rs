@@ -243,8 +243,8 @@ impl Browser {
     }
 
     /// Opens a page at `url`, resolved against [`runtime::BLANK_URL`], as its only history
-    /// entry. A new page starts with no cookies or storage, like a new browser context. Fails,
-    /// closing the page, when its first document cannot load.
+    /// entry. A new page starts with no cookies, storage or cached responses, like a new browser
+    /// context. Fails, closing the page, when its first document cannot load.
     pub async fn new_page(&self, url: &str) -> Result<Page, EvalError> {
         let first = runtime::blank_url()
             .join(url)
