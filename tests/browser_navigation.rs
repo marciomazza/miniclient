@@ -768,3 +768,60 @@ async fn a_state_with_image_data_survives_back_and_forward() {
     assert_eq!(traverse(&page, 1).await, r#"/two {"img":{},"n":2}"#);
     assert_eq!(eval_str(&page, image_size).await, "2x3");
 }
+
+/// Runs `src` and waits for what it started, a navigation included, to settle.
+async fn settle(page: &_miniclient::browser::Page, src: &str) {
+    page.eval(src.into(), Wait::Settle)
+        .await
+        .expect("script must not error");
+}
+
+/// A navigation a script starts lands whether it runs at the top of an eval or after an await.
+#[tokio::test]
+async fn a_script_assigning_location_navigates_the_page() {
+    for script in [
+        "location.href = '/next'",
+        "(async () => { await Promise.resolve(); location.assign('/next'); })()",
+    ] {
+        let mock = MockFetchBackend::new();
+        mock.html("http://localhost/next", "<p id='arrived'>next</p>");
+        let page = blank_page(&mock).await;
+        arun_async(&page, "document.cookie = 'sid=1'").await;
+
+        settle(&page, script).await;
+        assert_eq!(
+            eval_str(&page, "location.href").await,
+            "http://localhost/next",
+            "{script}"
+        );
+        assert!(
+            page.find("#arrived", None).await.unwrap().is_some(),
+            "{script}"
+        );
+        let length: i64 = aeval_async(&page, "history.length").await;
+        assert_eq!(length, 2, "{script}");
+        assert_eq!(
+            eval_str(&page, "document.cookie").await,
+            "sid=1",
+            "{script}"
+        );
+        let cookie = mock.last_request().header("cookie").map(str::to_string);
+        assert_eq!(cookie.as_deref(), Some("sid=1"), "{script}");
+    }
+}
+
+#[tokio::test]
+async fn location_replace_does_not_grow_history() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/next", "<p>next</p>");
+    let page = blank_page(&mock).await;
+    arun_async(&page, "history.pushState({}, '', '/prev')").await;
+
+    settle(&page, "location.replace('/next')").await;
+    assert_eq!(
+        eval_str(&page, "location.href").await,
+        "http://localhost/next"
+    );
+    let length: i64 = aeval_async(&page, "history.length").await;
+    assert_eq!(length, 2);
+}
