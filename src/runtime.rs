@@ -653,14 +653,16 @@ impl View {
     }
 
     /// Waits until every load has completed and the page has no request in flight and no short
-    /// timer pending. The busy check is itself an eval, so it runs after any task the caller's
-    /// action queued; a navigation that task started is already expected by then.
+    /// timer pending. `busy` answers 0 only after the tasks the caller's action queued have run,
+    /// so a navigation one of them started is already expected by then.
     async fn settle(&self) -> Result<(), EvalError> {
+        let mut fresh = true;
         poll_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
             let busy = self
-                .evaluate("globalThis.__mini ? __mini.busy() : 0")
+                .evaluate(&format!("globalThis.__mini ? __mini.busy({fresh}) : 0"))
                 .await?;
+            fresh = false;
             Ok((matches!(busy, JSValue::Number(n) if n == 0.0) && !self.loading()).then_some(()))
         })
         .await
