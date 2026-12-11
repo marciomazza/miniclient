@@ -61,6 +61,9 @@ default. jj merges the upstream diff into the patched files, and the result is s
 - Touched files, including the ones already public, get the merge in `@`. Conflicts show up
   there.
 
+`Cargo.lock` takes the versions of the new `servo/Cargo.lock`, so Servo's dependencies match
+what upstream tested; crates absent from it keep mini's versions. Run `just notice` after.
+
 Resolve the conflicts, build and run the tests, `just servo-wpt` over the affected
 directories, and `just servo-strip` before pushing.
 

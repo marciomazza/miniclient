@@ -62,6 +62,7 @@ servo-strip:
     jj new --quiet
 
 # Untouched files take upstream as is, into the servo-baseline commit; touched ones merge in @.
+# Cargo.lock takes servo/Cargo.lock's versions; run `just notice` after.
 # Move servo.rev to rev (default: upstream main), merging upstream into the servo files mini changes.
 servo-update rev="main":
     #!/usr/bin/env bash
@@ -92,6 +93,10 @@ servo-update rev="main":
     jj abandon --quiet "$base"
     keep=$(echo "$touched" | sed '/^$/d; s/.*/file:"&"/' | paste -sd'|')
     jj squash --quiet -u --from @ --into "$full" "servo${keep:+ ~ ($keep)}"
+    # Servo's lock pins the versions upstream tested; crates absent from it keep mini's pins.
+    lock=$(cat servo/Cargo.lock; echo; awk -v RS= -v ORS='\n\n' '{ name = $4 } FILENAME == ARGV[1] { seen[name]; next } /^\[\[package\]\]/ && !(name in seen)' servo/Cargo.lock Cargo.lock)
+    printf '%s\n' "$lock" > Cargo.lock
+    cargo metadata --quiet --format-version 1 > /dev/null || echo "Cargo.lock left unresolved: fix the cause (conflicts?), then cargo build and just notice" >&2
     jj st
 
 # Servo's own WPT against its expectations, over the dirs mini's servo changes can affect.

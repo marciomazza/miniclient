@@ -474,7 +474,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - `serde_bytes` 0.11.19 (MIT OR Apache-2.0), source: https://github.com/serde-rs/bytes
 - `serde_core` 1.0.229 (MIT OR Apache-2.0), source: https://github.com/serde-rs/serde
 - `serde_derive` 1.0.229 (MIT OR Apache-2.0), source: https://github.com/serde-rs/serde
-- `serde_json` 1.0.154 (MIT OR Apache-2.0), source: https://github.com/serde-rs/json
+- `serde_json` 1.0.157 (MIT OR Apache-2.0), source: https://github.com/serde-rs/json
 - `serde` 1.0.229 (MIT OR Apache-2.0), source: https://github.com/serde-rs/serde
 - `servo-malloc-size-of` 0.9.0 (MIT OR Apache-2.0), source: https://github.com/servo/servo
 - `servo_arc` 0.6.0 (MIT OR Apache-2.0), source: https://github.com/servo/stylo
@@ -732,7 +732,7 @@ limitations under the License.
 
 - `aho-corasick` 1.1.5 (Unlicense OR MIT), source: https://github.com/BurntSushi/aho-corasick
 - `byteorder-lite` 0.1.0 (Unlicense OR MIT), source: https://github.com/image-rs/byteorder-lite
-- `byteorder` 1.5.0 (Unlicense OR MIT), source: https://github.com/BurntSushi/byteorder
+- `byteorder` 1.5.1 (Unlicense OR MIT), source: https://github.com/BurntSushi/byteorder
 - `fst` 0.4.7 (Unlicense/MIT), source: https://github.com/BurntSushi/fst
 - `jiff-core` 0.1.8 (Unlicense OR MIT), source: https://github.com/BurntSushi/jiff
 - `jiff-core` 1.0.2 (Unlicense OR MIT), source: https://github.com/BurntSushi/jiff
@@ -772,7 +772,7 @@ THE SOFTWARE.
 ```
 
 - `aho-corasick` 1.1.5 (Unlicense OR MIT), source: https://github.com/BurntSushi/aho-corasick
-- `byteorder` 1.5.0 (Unlicense OR MIT), source: https://github.com/BurntSushi/byteorder
+- `byteorder` 1.5.1 (Unlicense OR MIT), source: https://github.com/BurntSushi/byteorder
 - `fst` 0.4.7 (Unlicense/MIT), source: https://github.com/BurntSushi/fst
 - `jiff-core` 0.1.8 (Unlicense OR MIT), source: https://github.com/BurntSushi/jiff
 - `jiff-core` 1.0.2 (Unlicense OR MIT), source: https://github.com/BurntSushi/jiff
@@ -852,7 +852,7 @@ DEALINGS IN THE SOFTWARE.
 ```
 
 - `alloc-no-stdlib` 3.0.0 (BSD-3-Clause), source: https://github.com/dropbox/rust-alloc-no-stdlib
-- `brotli-decompressor` 6.4.0 (BSD-3-Clause/MIT), source: https://github.com/dropbox/rust-brotli-decompressor
+- `brotli-decompressor` 6.4.2 (BSD-3-Clause/MIT), source: https://github.com/dropbox/rust-brotli-decompressor
 - `brotli` 9.1.3 (BSD-3-Clause AND MIT), source: https://github.com/dropbox/rust-brotli
 
 ```text
@@ -899,7 +899,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 - `serde_bytes` 0.11.19 (MIT OR Apache-2.0), source: https://github.com/serde-rs/bytes
 - `serde_core` 1.0.229 (MIT OR Apache-2.0), source: https://github.com/serde-rs/serde
 - `serde_derive` 1.0.229 (MIT OR Apache-2.0), source: https://github.com/serde-rs/serde
-- `serde_json` 1.0.154 (MIT OR Apache-2.0), source: https://github.com/serde-rs/json
+- `serde_json` 1.0.157 (MIT OR Apache-2.0), source: https://github.com/serde-rs/json
 - `serde_urlencoded` 0.7.1 (MIT/Apache-2.0), source: https://github.com/nox/serde_urlencoded
 - `serde` 1.0.229 (MIT OR Apache-2.0), source: https://github.com/serde-rs/serde
 - `servo-hyper-serde` 0.9.0 (MIT OR Apache-2.0), source: https://github.com/servo/servo
@@ -1939,7 +1939,7 @@ SOFTWARE.
 - `rustls-platform-verifier` 0.7.1 (MIT OR Apache-2.0), source: https://github.com/rustls/rustls-platform-verifier
 - `sys-locale` 0.3.2 (MIT OR Apache-2.0), source: https://github.com/1Password/sys-locale
 - `unarray` 0.1.4 (MIT OR Apache-2.0), source: https://github.com/cameron1024/unarray
-- `zune-core` 0.5.3 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image
+- `zune-core` 0.5.4 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image
 - `zune-jpeg` 0.5.15 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 
 ```text
@@ -3016,7 +3016,7 @@ DEALINGS IN THE SOFTWARE.
 - `sha1` 0.10.6 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
 - `sha1` 0.11.0 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
 - `sha2` 0.10.9 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
-- `sha2` 0.11.1 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
+- `sha2` 0.11.3 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
 
 ```text
                               Apache License
@@ -4148,10 +4148,8 @@ according to those terms.
 - `mozjs_utf16_iter` 153.8.0 (Apache-2.0 OR MIT), source: https://github.com/servo/mozjs
 - `mozjs_utf8_iter` 153.8.0 (Apache-2.0 OR MIT), source: https://github.com/servo/mozjs
 - `multiversion-macros` 0.8.1 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
-- `multiversion-macros` 0.9.2 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
 - `multiversion_no_op` 1.0.0 (Apache-2.0 OR MIT), source: https://github.com/hsivonen/multiversion_no_op
 - `multiversion` 0.8.1 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
-- `multiversion` 0.9.2 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
 - `polycool` 0.4.0 (MIT OR Apache-2.0), source: https://github.com/linebender/kurbo
 - `siphasher` 1.0.4 (MIT OR Apache-2.0), source: https://github.com/jedisct1/rust-siphash
 - `static_assertions` 1.1.0 (MIT OR Apache-2.0), source: https://github.com/nvzqz/static-assertions-rs
@@ -10532,7 +10530,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-- `ipnet` 2.12.2 (MIT OR Apache-2.0), source: https://github.com/krisprice/ipnet
+- `ipnet` 2.12.3 (MIT OR Apache-2.0), source: https://github.com/krisprice/ipnet
 
 ```text
                                  Apache License
@@ -10738,7 +10736,7 @@ DEALINGS IN THE SOFTWARE.
    limitations under the License.
 ```
 
-- `ipnet` 2.12.2 (MIT OR Apache-2.0), source: https://github.com/krisprice/ipnet
+- `ipnet` 2.12.3 (MIT OR Apache-2.0), source: https://github.com/krisprice/ipnet
 
 ```text
 Copyright 2017 Juniper Networks, Inc.
@@ -12362,9 +12360,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 ```
 
 - `multiversion-macros` 0.8.1 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
-- `multiversion-macros` 0.9.2 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
 - `multiversion` 0.8.1 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
-- `multiversion` 0.9.2 (MIT OR Apache-2.0), source: https://github.com/calebzulawski/multiversion
 
 ```text
 Copyright 2019 Caleb Zulawski
@@ -16002,7 +15998,7 @@ DEALINGS IN THE SOFTWARE.
 ```
 
 - `sha1` 0.11.0 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
-- `sha2` 0.11.1 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
+- `sha2` 0.11.3 (MIT OR Apache-2.0), source: https://github.com/RustCrypto/hashes
 
 ```text
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -20036,7 +20032,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-- `zune-core` 0.5.3 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image
+- `zune-core` 0.5.4 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image
 - `zune-jpeg` 0.5.15 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 
 ```text
@@ -20063,7 +20059,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-- `zune-core` 0.5.3 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image
+- `zune-core` 0.5.4 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image
 - `zune-jpeg` 0.5.15 (MIT OR Apache-2.0 OR Zlib), source: https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 
 ```text
