@@ -26,8 +26,9 @@ use cssparser::SourceLocation;
 use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
-    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScriptToEmbedderChan,
-    SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
+    AlertResponse, ConfirmResponse, Cursor, EmbedderMsg, LoadStatus, PromptResponse,
+    ScriptToEmbedderChan, SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
+    WebViewPoint,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
 use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDifference};
@@ -171,6 +172,7 @@ use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::location::Location;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediaquerylist::{MediaQueryList, MediaQueryListMatchState};
@@ -3524,11 +3526,49 @@ impl Window {
         flags: HitTestFlags,
         input_event: &ConstellationInputEvent,
     ) -> Option<HitTestResult> {
+        if let Some(target) = &input_event.event.target {
+            let point = match input_event.event.event.point()? {
+                WebViewPoint::Page(point) => point,
+                WebViewPoint::Device(point) => point / self.device_pixel_ratio(),
+            };
+            return self.hit_test_on_target(cx, flags, target, point);
+        }
         self.hit_test_from_point_in_viewport(
             cx,
             flags,
             input_event.hit_test_result.as_ref()?.point_in_viewport,
         )
+    }
+
+    /// Answers the element with WebDriver id `target` as hit at `point`, so an embedder can
+    /// act on an element that is covered or has no box. A real hit inside the element stays,
+    /// with the inner node and text position a user pointing there would get.
+    fn hit_test_on_target(
+        &self,
+        cx: &mut JSContext,
+        flags: HitTestFlags,
+        target: &str,
+        point_in_frame: Point2D<f32, CSSPixel>,
+    ) -> Option<HitTestResult> {
+        let node = find_node_by_unique_id_in_document(&self.Document(), target.to_owned())?;
+        if let Some(hit) = self.hit_test_from_point_in_viewport(cx, flags, point_in_frame) &&
+            hit.node
+                .inclusive_ancestors(ShadowIncluding::Yes)
+                .any(|ancestor| ancestor == node)
+        {
+            return Some(hit);
+        }
+        let origin = node.border_box(cx).unwrap_or_default().origin;
+        let origin = Point2D::new(origin.x.to_f32_px(), origin.y.to_f32_px());
+        Some(HitTestResult {
+            node,
+            dom_position_for_selection: None,
+            cursor: Cursor::Default,
+            point_in_node: point_in_frame - origin.to_vector(),
+            point_in_frame,
+            point_relative_to_initial_containing_block: point_in_frame +
+                self.scroll_offset(cx).cast_unit(),
+        })
     }
 
     #[expect(unsafe_code)]

@@ -657,6 +657,27 @@ impl WebView {
         event_id
     }
 
+    /// Like [`Self::notify_input_event`], but a pointer event goes to the element whose
+    /// [`JSValue::Element`] id is `element`, in the top-level document, even when covered or
+    /// boxless; its point only sets the event's coordinates.
+    pub fn notify_input_event_on_element(
+        &self,
+        event: InputEvent,
+        element: String,
+    ) -> InputEventId {
+        let mut event: InputEventAndId = event.into();
+        event.target = Some(element);
+        let event_id = event.id;
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::ForwardInputEvent(
+                self.id(),
+                event,
+                None, /* hit_test */
+            ));
+        event_id
+    }
+
     /// Notify this [`WebView`] about a media session event (e.g. play, pause, next track).
     pub fn notify_media_session_action_event(&self, event: MediaSessionActionType) {
         self.servo()
