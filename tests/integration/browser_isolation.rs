@@ -1,5 +1,6 @@
-//! Each page keeps its cookies, web storage and HTTP cache to itself, in Servo data threads of
-//! its own, while other pages of the process are open.
+//! Each context keeps its cookies, web storage and HTTP cache to itself, in Servo data threads
+//! of its own, while other contexts of the process are open. A page opened by the `Browser` is
+//! alone in its context.
 
 use crate::common;
 
@@ -8,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use _miniclient::browser::{Browser, Page};
+use _miniclient::browser::{Browser, Context, Page};
+use _miniclient::runtime::EvalError;
 use common::fetch_mock::MockFetchBackend;
 use common::{aeval_async, arun_async};
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -22,63 +24,86 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 const URL: &str = "http://testserver/";
 const CACHED: &str = "http://testserver/cached";
 
-/// `document.cookie` of the page and of its iframe, then both web storages.
-type SiteData = (String, String, Option<String>, Option<String>);
+/// A backend with a page holding a same-origin iframe, a login that sets an `HttpOnly` cookie
+/// and a cacheable response.
+fn site() -> MockFetchBackend {
+    let mock = MockFetchBackend::new();
+    mock.html(URL, "<iframe src='/frame'></iframe>");
+    mock.html("http://testserver/frame", "");
+    mock.reply(
+        "http://testserver/login",
+        200,
+        &[("set-cookie", "sid=secret; Path=/; HttpOnly")],
+        b"",
+    );
+    mock.reply(CACHED, 200, &[("cache-control", "max-age=3600")], b"ok");
+    mock.text("http://testserver/echo", "ok");
+    mock
+}
 
-async fn site_data(page: &Page) -> SiteData {
-    aeval_async(
-        page,
-        "[document.cookie, frames[0].document.cookie, localStorage.getItem('k'),
-          sessionStorage.getItem('k')]",
-    )
-    .await
+/// How many requests for the cacheable response reached the backend.
+fn cached_hits(mock: &MockFetchBackend) -> usize {
+    mock.requests().iter().filter(|r| r.url == CACHED).count()
 }
 
 async fn fetch_text(page: &Page, url: &str) -> String {
     aeval_async(page, &format!("fetch('{url}').then(r => r.text())")).await
 }
 
+/// The `Cookie` header the backend gets from `page`.
+async fn sent_cookie(page: &Page, mock: &MockFetchBackend) -> Option<String> {
+    fetch_text(page, "/echo").await;
+    mock.last_request().header("cookie").map(str::to_owned)
+}
+
+/// `document.cookie`, then the `k` of `localStorage` and of `sessionStorage`.
+type Stored = (String, Option<String>, Option<String>);
+
+async fn stored(page: &Page) -> Stored {
+    let js = "[document.cookie, frames[0].document.cookie, localStorage.getItem('k'),
+               sessionStorage.getItem('k')]";
+    let (cookie, framed, local, session): (String, String, _, _) = aeval_async(page, js).await;
+    assert_eq!(framed, cookie, "an iframe reads the cookies of its page");
+    (cookie, local, session)
+}
+
+fn stored_as(cookie: &str, local: Option<&str>, session: Option<&str>) -> Stored {
+    let owned = |value: Option<&str>| value.map(str::to_owned);
+    (cookie.to_owned(), owned(local), owned(session))
+}
+
+/// Stores `value` everywhere a page can: its cookies and those of its iframe, both web
+/// storages, the `HttpOnly` cookie and the HTTP cache.
+async fn store(page: &Page, value: &str) {
+    let js = format!(
+        "document.cookie = 'top={value}'; frames[0].document.cookie = 'frame={value}';
+         localStorage.setItem('k', '{value}'); sessionStorage.setItem('k', '{value}')"
+    );
+    arun_async(page, &js).await;
+    fetch_text(page, "/login").await;
+    fetch_text(page, CACHED).await;
+}
+
 #[tokio::test]
 async fn pages_open_at_once_keep_their_site_data_apart() {
     for preboot in [false, true] {
-        let mock = MockFetchBackend::new();
-        mock.html(URL, "<iframe src='/frame'></iframe>");
-        mock.html("http://testserver/frame", "");
-        mock.reply(
-            "http://testserver/login",
-            200,
-            &[("set-cookie", "sid=secret; Path=/; HttpOnly")],
-            b"",
-        );
-        mock.reply(CACHED, 200, &[("cache-control", "max-age=3600")], b"ok");
-        mock.text("http://testserver/echo", "ok");
+        let mock = site();
         let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot);
-        let cached_hits = || mock.requests().iter().filter(|r| r.url == CACHED).count();
 
         let first = browser.new_page(URL).await.unwrap();
-        arun_async(
-            &first,
-            "document.cookie = 'top=1'; frames[0].document.cookie = 'frame=1';
-             localStorage.setItem('k', 'v'); sessionStorage.setItem('k', 'v')",
-        )
-        .await;
-        fetch_text(&first, "/login").await;
-        fetch_text(&first, CACHED).await;
-        let kept = site_data(&first).await;
-        assert_eq!(kept.0, "top=1; frame=1", "preboot: {preboot}");
+        store(&first, "1").await;
+        let kept = stored_as("top=1; frame=1", Some("1"), Some("1"));
+        assert_eq!(stored(&first).await, kept, "preboot: {preboot}");
         let first_requests = mock.requests().len();
 
         let second = browser.new_page(URL).await.unwrap();
-        assert_eq!(
-            site_data(&second).await,
-            (String::new(), String::new(), None, None),
-            "preboot: {preboot}"
-        );
+        let empty = stored_as("", None, None);
+        assert_eq!(stored(&second).await, empty, "preboot: {preboot}");
         fetch_text(&second, CACHED).await;
         assert_eq!(
-            cached_hits(),
+            cached_hits(&mock),
             2,
-            "the second page's fetch reaches the backend"
+            "the second page's fetch is not cached"
         );
         let with_cookie: Vec<String> = mock.requests()[first_requests..]
             .iter()
@@ -87,78 +112,227 @@ async fn pages_open_at_once_keep_their_site_data_apart() {
             .collect();
         assert_eq!(with_cookie, [""; 0], "preboot: {preboot}");
 
-        assert_eq!(site_data(&first).await, kept, "preboot: {preboot}");
+        assert_eq!(stored(&first).await, kept, "preboot: {preboot}");
         fetch_text(&first, CACHED).await;
-        assert_eq!(cached_hits(), 2, "the first page still has its cache");
-        fetch_text(&first, "/echo").await;
-        let cookie = mock.last_request().header("cookie").map(str::to_owned);
-        assert_eq!(
-            cookie.as_deref(),
-            Some("top=1; frame=1; sid=secret"),
-            "preboot: {preboot}"
-        );
+        assert_eq!(cached_hits(&mock), 2, "the first page still has its cache");
+        let cookie = sent_cookie(&first, &mock).await;
+        assert_eq!(cookie.as_deref(), Some("top=1; frame=1; sid=secret"));
     }
 }
 
-/// Asks the page's shared worker to fetch `url`, for the response text.
-async fn shared_worker_fetch(page: &Page, url: &str) -> String {
+#[tokio::test]
+async fn pages_of_a_context_share_their_site_data() {
+    for preboot in [false, true] {
+        let mock = site();
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot);
+        let context = browser.new_context().await.unwrap();
+
+        let first = context.new_page(URL).await.unwrap();
+        let empty = stored_as("", None, None);
+        assert_eq!(stored(&first).await, empty, "preboot: {preboot}");
+        store(&first, "1").await;
+
+        let second = context.new_page(URL).await.unwrap();
+        let shared = stored_as("top=1; frame=1", Some("1"), None);
+        assert_eq!(stored(&second).await, shared, "preboot: {preboot}");
+        let cookie = sent_cookie(&second, &mock).await;
+        assert_eq!(cookie.as_deref(), Some("top=1; frame=1; sid=secret"));
+        fetch_text(&second, CACHED).await;
+        assert_eq!(cached_hits(&mock), 1, "the second page is served the cache");
+
+        arun_async(
+            &second,
+            "document.cookie = 'top=2'; localStorage.setItem('k', '2')",
+        )
+        .await;
+        let seen = stored_as("top=2; frame=1", Some("2"), Some("1"));
+        assert_eq!(stored(&first).await, seen, "preboot: {preboot}");
+
+        // What a context stored outlives its pages.
+        drop((first, second));
+        let third = context.new_page(URL).await.unwrap();
+        let kept = stored_as("top=2; frame=1", Some("2"), None);
+        assert_eq!(stored(&third).await, kept, "preboot: {preboot}");
+    }
+}
+
+#[tokio::test]
+async fn contexts_open_at_once_keep_their_site_data_apart() {
+    for preboot in [false, true] {
+        let mock = site();
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot);
+        let empty = stored_as("", None, None);
+
+        let one = browser.new_context().await.unwrap();
+        let first = one.new_page(URL).await.unwrap();
+        store(&first, "1").await;
+        let first_requests = mock.requests().len();
+
+        let other = browser.new_context().await.unwrap();
+        let second = other.new_page(URL).await.unwrap();
+        assert_eq!(stored(&second).await, empty, "preboot: {preboot}");
+        fetch_text(&second, CACHED).await;
+        assert_eq!(cached_hits(&mock), 2, "the other context has no cache yet");
+        let alone = browser.new_page(URL).await.unwrap();
+        assert_eq!(stored(&alone).await, empty, "preboot: {preboot}");
+        let with_cookie = mock.requests()[first_requests..]
+            .iter()
+            .filter(|r| r.header("cookie").is_some())
+            .count();
+        assert_eq!(with_cookie, 0, "preboot: {preboot}");
+
+        let kept = stored_as("top=1; frame=1", Some("1"), None);
+        let again = one.new_page(URL).await.unwrap();
+        assert_eq!(stored(&again).await, kept, "preboot: {preboot}");
+        fetch_text(&again, CACHED).await;
+        assert_eq!(
+            cached_hits(&mock),
+            2,
+            "the first context still has its cache"
+        );
+        let cookie = sent_cookie(&first, &mock).await;
+        assert_eq!(cookie.as_deref(), Some("top=1; frame=1; sid=secret"));
+    }
+}
+
+#[tokio::test]
+async fn closing_a_context_closes_its_pages_and_drops_what_it_stored() {
+    for preboot in [false, true] {
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), preboot);
+        let closed = async |page: &Page| page.find("body", None).await.is_err();
+        let refusal = async |context: &Context| match context.new_page(URL).await {
+            Err(EvalError::Other(message)) => message,
+            _ => panic!("a closed context opened a page"),
+        };
+
+        let context = browser.new_context().await.unwrap();
+        let (first, second) = (
+            context.new_page(URL).await.unwrap(),
+            context.new_page(URL).await.unwrap(),
+        );
+        store(&first, "1").await;
+        context.close();
+        assert!(closed(&first).await && closed(&second).await);
+        assert_eq!(refusal(&context).await, "the context is closed");
+        context.close();
+
+        // A page keeps its context open, with nothing of the closed one in it.
+        let page = (browser.new_context().await.unwrap())
+            .new_page(URL)
+            .await
+            .unwrap();
+        let empty = stored_as("", None, None);
+        assert_eq!(stored(&page).await, empty, "preboot: {preboot}");
+
+        let open = browser.new_context().await.unwrap();
+        let unused = browser.new_context().await.unwrap();
+        let other = open.new_page(URL).await.unwrap();
+        browser.close();
+        assert!(closed(&page).await && closed(&other).await);
+        assert_eq!(refusal(&open).await, "the context is closed");
+        assert_eq!(refusal(&unused).await, "the context is closed");
+    }
+}
+
+/// An iframe of another site runs in a script thread of its own, on the data threads of its
+/// page all the same.
+#[tokio::test]
+async fn an_iframe_of_another_site_keeps_to_the_cookies_of_its_context() {
+    const OTHER: &str = "http://other.test/";
+    const SEEN: &str = "http://other.test/seen";
+    let mock = MockFetchBackend::new();
+    mock.html(URL, "<iframe src='http://other.test/frame'></iframe>");
+    mock.html(OTHER, "");
+    mock.html(
+        "http://other.test/frame",
+        "<script>fetch('/seen', { headers: { 'x-document-cookie': document.cookie } })</script>",
+    );
+    mock.text(SEEN, "ok");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
+    let contexts = [
+        browser.new_context().await.unwrap(),
+        browser.new_context().await.unwrap(),
+    ];
+    for (user, context) in contexts.iter().enumerate() {
+        let page = context.new_page(OTHER).await.unwrap();
+        arun_async(&page, &format!("document.cookie = 'user={user}'")).await;
+    }
+
+    for (user, context) in contexts.iter().enumerate() {
+        let seen = || mock.requests().into_iter().filter(|r| r.url == SEEN);
+        let before = seen().count();
+        let _page = context.new_page(URL).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while seen().count() == before {
+            assert!(Instant::now() < deadline, "the iframe never fetched");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let request = seen().next_back().unwrap();
+        let cookie = format!("user={user}");
+        assert_eq!(request.header("x-document-cookie"), Some(cookie.as_str()));
+        assert_eq!(request.header("cookie"), Some(cookie.as_str()));
+    }
+}
+
+const SHARED_WORKER_JS: &[u8] = b"let connections = 0;
+onconnect = ({ ports: [port] }) => {
+  port.postMessage(++connections);
+  port.onmessage = async ({ data }) => port.postMessage(await (await fetch(data)).text());
+};";
+
+/// Connects the page to the shared worker, for how many connections that made, and asks it to
+/// fetch `url`.
+async fn shared_worker_fetch(page: &Page, url: &str) -> u32 {
     let js = format!(
         "new Promise(resolve => {{
            const {{ port }} = new SharedWorker('/shared.js');
-           port.onmessage = event => resolve(event.data);
-           port.postMessage('{url}');
+           port.onmessage = ({{ data: connections }}) => {{
+             port.onmessage = () => resolve(connections);
+             port.postMessage('{url}');
+           }};
          }})"
     );
     aeval_async(page, &js).await
 }
 
 #[tokio::test]
-async fn a_shared_worker_keeps_to_the_site_data_of_its_page() {
-    let mock = MockFetchBackend::new();
-    mock.html(URL, "");
+async fn a_shared_worker_keeps_to_the_site_data_of_its_context() {
+    let mock = site();
+    let headers = [("content-type", "text/javascript")];
     mock.reply(
         "http://testserver/shared.js",
         200,
-        &[("content-type", "text/javascript")],
-        b"onconnect = ({ ports: [port] }) => {
-            port.onmessage = async ({ data }) =>
-              port.postMessage(await (await fetch(data)).text());
-          }",
+        &headers,
+        SHARED_WORKER_JS,
     );
-    mock.reply(
-        "http://testserver/login",
-        200,
-        &[("set-cookie", "sid=secret; Path=/")],
-        b"",
-    );
-    mock.reply(CACHED, 200, &[("cache-control", "max-age=3600")], b"ok");
-    mock.text("http://testserver/echo", "ok");
     let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
-    let cached_hits = || mock.requests().iter().filter(|r| r.url == CACHED).count();
     let cookie = || mock.last_request().header("cookie").map(str::to_owned);
 
-    let first = browser.new_page(URL).await.unwrap();
+    let context = browser.new_context().await.unwrap();
+    let first = context.new_page(URL).await.unwrap();
     arun_async(&first, "document.cookie = 'top=1'").await;
-    shared_worker_fetch(&first, "/echo").await;
+    assert_eq!(shared_worker_fetch(&first, "/echo").await, 1);
     assert_eq!(cookie().as_deref(), Some("top=1"));
     shared_worker_fetch(&first, "/login").await;
     shared_worker_fetch(&first, CACHED).await;
-    let cookies: String = aeval_async(&first, "document.cookie").await;
-    assert_eq!(cookies, "top=1; sid=secret");
+    let cookie_of_page = sent_cookie(&first, &mock).await;
+    assert_eq!(cookie_of_page.as_deref(), Some("top=1; sid=secret"));
     fetch_text(&first, CACHED).await;
-    assert_eq!(cached_hits(), 1, "the page shares its worker's cache");
+    assert_eq!(cached_hits(&mock), 1, "the page shares its worker's cache");
+
+    let same = context.new_page(URL).await.unwrap();
+    assert_eq!(
+        shared_worker_fetch(&same, "/echo").await,
+        4,
+        "a page of the same context connects to the same worker"
+    );
+    assert_eq!(cookie().as_deref(), Some("top=1; sid=secret"));
 
     let second = browser.new_page(URL).await.unwrap();
-    let cookies: String = aeval_async(&second, "document.cookie").await;
-    assert_eq!(cookies, "");
-    shared_worker_fetch(&second, "/echo").await;
+    assert_eq!(shared_worker_fetch(&second, "/echo").await, 1);
     assert_eq!(cookie(), None);
     shared_worker_fetch(&second, CACHED).await;
-    assert_eq!(
-        cached_hits(),
-        2,
-        "the second worker's fetch reaches the backend"
-    );
+    assert_eq!(cached_hits(&mock), 2, "the second worker has no cache yet");
 }
 
 /// Nothing tests that pages keep their IndexedDB databases apart, as the test above does for
@@ -332,6 +506,12 @@ async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
         for path in ["timer", "worker", "shared", "connecting"] {
             open_and_close(&format!("http://testserver/{path}")).await;
         }
+        // Two pages on the same data threads, one of them closed by its context.
+        let context = browser.new_context().await.unwrap();
+        let first = context.new_page("http://testserver/shared").await.unwrap();
+        let _second = context.new_page("http://testserver/timer").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(first);
     };
     // Servo starts some of its threads on first use, so a few pages run before the baseline,
     // taken once the threads of those pages are gone.

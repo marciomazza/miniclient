@@ -39,6 +39,9 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   [docs/development.md#servo-checkout](docs/development.md#servo-checkout) before touching it,
   committing to it or pushing. One process-wide Servo runs on a thread of its own
   (`src/runtime.rs`), and each `Page` in `src/browser.rs` is one `WebView`.
+- A `Context` in `src/browser.rs` is one set of Servo data threads: the pages it opens share
+  cookies, storage and HTTP cache, and no other context sees them. A page opened by the
+  `Browser` is alone in its context.
 - `src/mini.js` is injected into every page as a user script, with what `eval()` runs through
   and the fetch, XHR and timer wrappers settle counts.
 - **Network**: each `WebView`'s `Delegate` (`src/runtime.rs`) answers every load, in order: the

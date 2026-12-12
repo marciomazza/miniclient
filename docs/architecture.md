@@ -20,7 +20,7 @@ Behavior diverges from other browsers where:
   [Known regressions](known-regressions.md));
 - mini patches Servo, in `servo/`: the hook that hands each request to the fetch backend, the
   script commands its page and element methods run instead of JavaScript, the data threads that
-  give each `WebView` its own cookies, storage and HTTP cache, and a few fixes, each with a
+  give each context its own cookies, storage and HTTP cache, and a few fixes, each with a
   regression test;
 - `mini.js`, injected into every page, wraps `fetch`, `XMLHttpRequest` and `setTimeout` to
   know when the page has settled;
@@ -74,8 +74,9 @@ build, runs as is.
 turns on `:has()`, `IntersectionObserver` and `document.adoptedStyleSheets`, which Servo keeps
 behind prefs. `hidden="until-found"` is reflected, but find-in-page never reveals it.
 
-**One Servo per process.** Every `Page` is a `WebView` of the same Servo, with a cookie jar,
-web storage and HTTP cache of its own, kept in Servo data threads started for it: a page never
-sees what another one stored, open at the same time or not, and a `SharedWorker` serves its own
-page only. `storage` events and `BroadcastChannel` are not kept apart between pages of the same
-origin yet. To run tests in parallel, use separate processes (e.g. `pytest -n auto`).
+**One Servo per process.** Every `Page` is a `WebView` of the same Servo. The pages of a
+`Context` share a cookie jar, web storage and HTTP cache, kept in Servo data threads started for
+that context, and a page opened by the `Browser` is alone in its context. A context never sees
+what another one stored, open at the same time or not, and a `SharedWorker` serves the pages of
+its context only. `storage` events and `BroadcastChannel` are not kept apart between contexts of
+the same origin yet. To run tests in parallel, use separate processes (e.g. `pytest -n auto`).

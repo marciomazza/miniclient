@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use servo::JSValue;
 use tokio::sync::oneshot;
+use url::Url;
 
 use crate::headed;
 use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
@@ -67,6 +68,42 @@ async fn slowmo() -> Result<(), EvalError> {
 
 type Opening = oneshot::Receiver<Result<runtime::Handle, EvalError>>;
 
+/// Where a page starts: `url`, resolved against [`runtime::BLANK_URL`].
+fn first_url(url: &str) -> Result<Url, EvalError> {
+    runtime::blank_url()
+        .join(url)
+        .map_err(|e| EvalError::Other(format!("invalid URL {url}: {e}")))
+}
+
+/// The page at `first`, as its only history entry: `blank`, booted ahead, taken there, or else
+/// the `WebView` that `open` opens there. It keeps `context` open.
+async fn page_at(
+    blank: Option<runtime::Handle>,
+    first: Url,
+    context: Option<Arc<OpenContext>>,
+    open: impl FnOnce(Url) -> Opening,
+) -> Result<Page, EvalError> {
+    let page = match blank {
+        Some(view) => {
+            let page = Page {
+                view,
+                _context: context,
+            };
+            // A prebooted page sits at the blank page, which the first document replaces.
+            view.send_navigate(first.as_str(), true)
+                .await
+                .unwrap_or_else(|_| Err(closed()))?;
+            page
+        }
+        None => Page {
+            view: open(first).await.unwrap_or_else(|_| Err(closed()))?,
+            _context: context,
+        },
+    };
+    slowmo().await?;
+    Ok(page)
+}
+
 /// Source of Pages. With `preboot`, it keeps one opening ahead at the blank page, so taking a
 /// page rarely waits for a `WebView`; without it, every take opens one on the spot, straight at
 /// its URL, saving that extra `WebView`.
@@ -77,29 +114,28 @@ pub struct Browser {
     backend: Option<Backend>,
     preboot: bool,
     next: Mutex<Option<Opening>>,
-    /// Every page opened, for `close`. Closing one already gone is a no-op.
+    /// Every page opened outside a context, for `close`. Closing one already gone is a no-op.
     pages: Mutex<Vec<runtime::Handle>>,
+    /// Every context opened, for `close`.
+    contexts: Mutex<Vec<Weak<OpenContext>>>,
 }
 
 impl Browser {
     pub fn new(mounts: HashMap<String, PathBuf>, backend: Option<Backend>, preboot: bool) -> Self {
-        let next = preboot.then(|| runtime::open(mounts.clone(), backend.clone(), None));
+        let next = preboot.then(|| runtime::open(mounts.clone(), backend.clone(), None, None));
         Self {
             mounts,
             backend,
             preboot,
             next: Mutex::new(next),
             pages: Mutex::default(),
+            contexts: Mutex::default(),
         }
     }
 
-    /// Opens a page at `url`, resolved against [`runtime::BLANK_URL`], as its only history
-    /// entry. A new page starts with no cookies, storage or cached responses, like a new browser
-    /// context. Fails, closing the page, when its first document cannot load.
-    pub async fn new_page(&self, url: &str) -> Result<Page, EvalError> {
-        let first = runtime::blank_url()
-            .join(url)
-            .map_err(|e| EvalError::Other(format!("invalid URL {url}: {e}")))?;
+    /// The blank `WebView` booted ahead, with cookies, storage and HTTP cache of its own, once
+    /// it has opened; the next one starts booting.
+    async fn take_blank(&self) -> Result<Option<runtime::Handle>, EvalError> {
         let prebooted = {
             let mut next = self.next.lock().expect("preboot mutex poisoned");
             let prebooted = next.take();
@@ -108,40 +144,63 @@ impl Browser {
                     self.mounts.clone(),
                     self.backend.clone(),
                     None,
+                    None,
                 ));
             }
             prebooted
         };
-        let replace_blank = prebooted.is_some();
-        let opening = prebooted.unwrap_or_else(|| {
-            runtime::open(
-                self.mounts.clone(),
-                self.backend.clone(),
-                Some(first.clone()),
-            )
-        });
-        let view = opening.await.unwrap_or_else(|_| Err(closed()))?;
-        let page = Page { view };
-        // A prebooted page sits at the blank page, which the first document replaces.
-        if replace_blank {
-            page.view
-                .send_navigate(first.as_str(), true)
-                .await
-                .unwrap_or_else(|_| Err(closed()))?;
+        match prebooted {
+            Some(opening) => opening.await.unwrap_or_else(|_| Err(closed())).map(Some),
+            None => Ok(None),
         }
+    }
+
+    /// Opens a page at `url`, resolved against [`runtime::BLANK_URL`], as its only history
+    /// entry. A new page starts with no cookies, storage or cached responses, in a context
+    /// only it uses. Fails, closing the page, when its first document cannot load.
+    pub async fn new_page(&self, url: &str) -> Result<Page, EvalError> {
+        let first = first_url(url)?;
+        let blank = self.take_blank().await?;
+        let (mounts, backend) = (self.mounts.clone(), self.backend.clone());
+        let open = |first| runtime::open(mounts, backend, Some(first), None);
+        let page = page_at(blank, first, None, open).await?;
         self.pages
             .lock()
             .expect("pages mutex poisoned")
             .push(page.view);
-        slowmo().await?;
         Ok(page)
     }
 
-    /// Closes every page this opened, blocking until they are gone. Their `Page`s stay usable,
-    /// failing.
+    /// Opens a context with no cookies, storage or cached responses. Its first page takes the
+    /// `WebView` booted ahead.
+    pub async fn new_context(&self) -> Result<Context, EvalError> {
+        let blank = self.take_blank().await?;
+        let opened = runtime::new_context(blank).await;
+        let context = Arc::new(OpenContext {
+            context: opened.unwrap_or_else(|_| Err(closed()))?,
+            blank: Mutex::new(blank),
+        });
+        self.contexts
+            .lock()
+            .expect("contexts mutex poisoned")
+            .push(Arc::downgrade(&context));
+        Ok(Context {
+            mounts: self.mounts.clone(),
+            backend: self.backend.clone(),
+            context,
+        })
+    }
+
+    /// Closes every page and context this opened, blocking until they are gone. Their `Page`s
+    /// and `Context`s stay usable, failing.
     pub fn close(&self) {
         let pages = std::mem::take(&mut *self.pages.lock().expect("pages mutex poisoned"));
         pages.into_iter().for_each(runtime::close);
+        let contexts = &mut *self.contexts.lock().expect("contexts mutex poisoned");
+        std::mem::take(contexts)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .for_each(|context| context.close());
         // Closes their windows now, not on the next pump, which may never come.
         headed::pump();
     }
@@ -160,9 +219,64 @@ impl Drop for Browser {
     }
 }
 
+/// A context for as long as its `Context` or one of its `Page`s lives: the last of them to go
+/// closes it.
+struct OpenContext {
+    context: runtime::Context,
+    /// The blank `WebView` booted ahead, until the first page takes it.
+    blank: Mutex<Option<runtime::Handle>>,
+}
+
+impl OpenContext {
+    fn close(&self) {
+        // The runtime closes it with the context, and is the one to tell the next page so.
+        self.blank.lock().expect("blank mutex poisoned").take();
+        runtime::close_context(self.context);
+        // Closes their windows now, not on the next pump, which may never come.
+        headed::pump();
+    }
+}
+
+impl Drop for OpenContext {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Source of Pages that share cookies, web storage and HTTP cache, like the tabs of a browser,
+/// and see none of another context. Its pages keep it open after this is dropped.
+pub struct Context {
+    mounts: HashMap<String, PathBuf>,
+    backend: Option<Backend>,
+    context: Arc<OpenContext>,
+}
+
+impl Context {
+    /// Opens a page at `url` like [`Browser::new_page`], but sharing what the other pages of
+    /// this context stored.
+    pub async fn new_page(&self, url: &str) -> Result<Page, EvalError> {
+        let first = first_url(url)?;
+        let blank = (self.context.blank.lock())
+            .expect("blank mutex poisoned")
+            .take();
+        let (mounts, backend) = (self.mounts.clone(), self.backend.clone());
+        let context = self.context.context;
+        let open = |first| runtime::open(mounts, backend, Some(first), Some(context));
+        page_at(blank, first, Some(self.context.clone()), open).await
+    }
+
+    /// Closes every page this opened, blocking until they are gone. Their `Page`s stay usable,
+    /// failing, and so does this, which opens no more pages. Closing twice is harmless.
+    pub fn close(&self) {
+        self.context.close();
+    }
+}
+
 /// One page: a `WebView` on the engine thread, closed when this is dropped.
 pub struct Page {
     view: runtime::Handle,
+    /// Kept open by this page, when it was opened in a context.
+    _context: Option<Arc<OpenContext>>,
 }
 
 impl Page {
@@ -675,6 +789,18 @@ mod tests {
         browser.close();
 
         assert!(page.find("body", None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_first_page_of_a_context_takes_the_webview_booted_ahead() {
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(Empty)), true);
+        let context = browser.new_context().await.unwrap();
+        let blank = (context.context.blank.lock().unwrap()).expect("a WebView booted ahead");
+
+        let first = context.new_page("/").await.unwrap();
+        assert!(first.view == blank);
+        let second = context.new_page("/").await.unwrap();
+        assert!(second.view != blank);
     }
 
     /// `Element` copies its page's handle rather than borrowing from `Page` (see the

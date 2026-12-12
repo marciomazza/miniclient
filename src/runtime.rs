@@ -15,8 +15,8 @@ use keyboard_types::CompositionState;
 use keyboard_types::webdriver::{Event as KeysEvent, send_keys};
 use pyo3::Python;
 use servo::{
-    ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
-    JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MiniScriptCommand, MouseButton,
+    DataThreads, ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult,
+    JSValue, JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MiniScriptCommand, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext,
     Servo, ServoBuilder, SoftwareRenderingContext, Thrown, UrlRequest, UserContentManager,
     UserScript, WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad, WebResourceResponse,
@@ -83,13 +83,23 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
 type ViewId = u64;
+type ContextId = u64;
 
 enum Command {
     Open {
         mounts: HashMap<String, PathBuf>,
         backend: Option<Backend>,
         url: Option<Url>,
+        context: Option<ContextId>,
         reply: oneshot::Sender<Result<Handle, EvalError>>,
+    },
+    NewContext {
+        first: Option<ViewId>,
+        reply: oneshot::Sender<Result<Context, EvalError>>,
+    },
+    CloseContext {
+        context: ContextId,
+        reply: std::sync::mpsc::Sender<()>,
     },
     Eval {
         view: ViewId,
@@ -246,6 +256,9 @@ struct Engine {
     user_content: Rc<UserContentManager>,
     views: RefCell<HashMap<ViewId, Rc<View>>>,
     next_view: Cell<ViewId>,
+    /// The data threads of each open context, which the views opened in it share.
+    contexts: RefCell<HashMap<ContextId, Arc<DataThreads>>>,
+    next_context: Cell<ContextId>,
 }
 
 thread_local! {
@@ -300,6 +313,7 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
         tasks.shutdown().await;
         // Dropping the last `Servo` handle shuts it down, waiting for its threads.
         engine.views.borrow_mut().clear();
+        engine.contexts.borrow_mut().clear();
         drop(engine);
         ENGINE.with(|cell| cell.borrow_mut().take());
         if let Some(reply) = shutdown {
@@ -355,6 +369,8 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         user_content,
         views: RefCell::default(),
         next_view: Cell::new(0),
+        contexts: RefCell::default(),
+        next_context: Cell::new(0),
     })
 }
 
@@ -457,13 +473,38 @@ async fn handle(command: Command) {
             mounts,
             backend,
             url,
+            context,
             reply,
         } => {
-            let opened = open_view(mounts, backend, url).await;
+            let opened = open_view(mounts, backend, url, context).await;
             // Nobody is left to close a page whose opener gave up waiting.
             if let Err(Ok(handle)) = reply.send(opened) {
                 remove_view(handle.view);
             }
+        }
+        Command::NewContext { first, reply } => {
+            let engine = engine();
+            let id = engine.next_context.get();
+            let created = match first {
+                Some(first) => view(first).map(|view| {
+                    view.context.set(Some(id));
+                    view.data_threads.clone()
+                }),
+                None => Ok(engine.servo.new_data_threads()),
+            };
+            let created = created.map(|data_threads| {
+                engine.next_context.set(id + 1);
+                engine.contexts.borrow_mut().insert(id, data_threads);
+                Context { id }
+            });
+            // Nobody is left to close a context whose opener gave up waiting.
+            if reply.send(created).is_err() {
+                remove_context(id);
+            }
+        }
+        Command::CloseContext { context, reply } => {
+            remove_context(context);
+            reply.send(()).ok();
         }
         Command::Eval {
             view: id,
@@ -595,6 +636,22 @@ fn remove_view(id: ViewId) {
     }
 }
 
+/// Closes a context and the pages open in it. Their data threads exit once Servo lets go of
+/// them, after the last script thread of those pages has ended.
+fn remove_context(id: ContextId) {
+    let engine = engine();
+    // shortcut: with no page left, the data threads exit here, holding the engine thread for
+    // milliseconds, hand them to another thread when closing contexts shows up in a profile.
+    engine.contexts.borrow_mut().remove(&id);
+    let views = engine.views.borrow();
+    let open: Vec<ViewId> = (views.iter())
+        .filter(|(_, view)| view.context.get() == Some(id))
+        .map(|(id, _)| *id)
+        .collect();
+    drop(views);
+    open.into_iter().for_each(remove_view);
+}
+
 fn bind_rust_js(name: &str) -> String {
     format!("__mini.bindRust({})", json(name))
 }
@@ -603,12 +660,14 @@ fn json(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
 
-/// Opens a `WebView` whose first document is `url`, or the blank page when there is none. A
-/// failed first load closes it again.
+/// Opens a `WebView` whose first document is `url`, or the blank page when there is none, in
+/// `context` or else with cookies, storage and HTTP cache of its own. A failed first load closes
+/// it again.
 async fn open_view(
     mounts: HashMap<String, PathBuf>,
     backend: Option<Backend>,
     url: Option<Url>,
+    context: Option<ContextId>,
 ) -> Result<Handle, EvalError> {
     let engine = engine();
     let window = match headed::request_window() {
@@ -626,6 +685,13 @@ async fn open_view(
         || engine.rendering.clone(),
         |window| window.rendering.clone(),
     );
+    // Nothing awaits from here until the view is among the open ones, or closing the context
+    // in between would leave it open.
+    let data_threads = match context {
+        Some(id) => (engine.contexts.borrow().get(&id).cloned())
+            .ok_or_else(|| EvalError::Other("the context is closed".into()))?,
+        None => engine.servo.new_data_threads(),
+    };
     let delegate = Rc::new_cyclic(|me| Delegate {
         me: me.clone(),
         window_rendering: window.as_ref().map(|window| window.rendering.clone()),
@@ -645,8 +711,7 @@ async fn open_view(
     let mut builder = WebViewBuilder::new(&engine.servo, rendering)
         .delegate(delegate.clone())
         .user_content_manager(engine.user_content.clone())
-        // Cookies, storage and HTTP cache of its own, gone once the page has closed.
-        .data_threads(engine.servo.new_data_threads())
+        .data_threads(data_threads.clone())
         // Opening straight at the first URL keeps about:blank out of history.
         .url(url.unwrap_or_else(blank_url));
     if let Some(window) = &window {
@@ -660,6 +725,8 @@ async fn open_view(
         webview,
         delegate,
         _window: window,
+        context: Cell::new(context),
+        data_threads,
     });
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
@@ -676,6 +743,9 @@ struct View {
     delegate: Rc<Delegate>,
     /// Kept by the view, not its delegate, which Servo may hold on to after the page closes.
     _window: Option<PageWindow>,
+    /// The context that closes this view with it; a view with data threads of its own has none.
+    context: Cell<Option<ContextId>>,
+    data_threads: Arc<DataThreads>,
 }
 
 /// What `__mini.run`/`__mini.take` answer, as JSON.
@@ -1465,27 +1535,60 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
 /// Points at one page without owning it, so it stays usable after the page is closed: its
 /// commands then fail instead of panicking. `browser::Page` owns the page, and
 /// `browser::Element` keeps one of these.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Handle {
     view: ViewId,
 }
 
+/// Points at one context without owning it, as [`Handle`] does at a page: once the context is
+/// closed, opening a page in it fails. `browser::Context` and its pages own the context.
+#[derive(Clone, Copy)]
+pub(crate) struct Context {
+    id: ContextId,
+}
+
 /// Starts opening a `WebView` at `url`, or at [`BLANK_URL`] without one; its handle arrives
-/// once the first document has settled. Nothing closes it on drop: that is the job of whoever
-/// owns the page, see [`close`]. Dropping the receiver before the handle arrives closes it.
+/// once the first document has settled. It shares cookies, storage and HTTP cache with the
+/// other pages of `context`, and without one has its own. Nothing closes it on drop: that is
+/// the job of whoever owns the page, see [`close`]. Dropping the receiver before the handle
+/// arrives closes it.
 pub(crate) fn open(
     mounts: HashMap<String, PathBuf>,
     backend: Option<Backend>,
     url: Option<Url>,
+    context: Option<Context>,
 ) -> oneshot::Receiver<Result<Handle, EvalError>> {
     let (reply, rx) = oneshot::channel();
     send(Command::Open {
         mounts,
         backend,
         url,
+        context: context.map(|context| context.id),
         reply,
     });
     rx
+}
+
+/// Starts a context around the cookies, storage and HTTP cache of the page `first`, which
+/// becomes its first page, or around new ones without it.
+pub(crate) fn new_context(first: Option<Handle>) -> oneshot::Receiver<Result<Context, EvalError>> {
+    let (reply, rx) = oneshot::channel();
+    send(Command::NewContext {
+        first: first.map(|first| first.view),
+        reply,
+    });
+    rx
+}
+
+/// Closes `context` and the pages open in it, blocking until they are gone. A context already
+/// gone is a no-op.
+pub(crate) fn close_context(context: Context) {
+    let (reply, rx) = std::sync::mpsc::channel();
+    send(Command::CloseContext {
+        context: context.id,
+        reply,
+    });
+    await_reply(rx);
 }
 
 /// Waits `duration` on the engine thread, which keeps every page, and its window, running.
@@ -1653,13 +1756,13 @@ mod tests {
         let url = url::Url::parse("http://localhost/missing").unwrap();
         // Without a backend or mounts, the first document cannot load.
         assert!(
-            open(HashMap::new(), None, Some(url))
+            open(HashMap::new(), None, Some(url), None)
                 .blocking_recv()
                 .unwrap()
                 .is_err()
         );
         // Views are numbered in opening order, so the failed one is just before the next.
-        let next = open(HashMap::new(), None, None)
+        let next = open(HashMap::new(), None, None, None)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1678,7 +1781,7 @@ mod tests {
     // cleared timer must not keep a settle waiting.
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
-        let rt = open(HashMap::new(), None, None)
+        let rt = open(HashMap::new(), None, None, None)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1701,7 +1804,7 @@ mod tests {
 
     #[test]
     fn a_script_command_dropped_by_an_idle_page_fails_at_once_with_the_cause() {
-        let rt = open(HashMap::new(), None, None)
+        let rt = open(HashMap::new(), None, None, None)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1737,10 +1840,15 @@ mod tests {
     #[test]
     #[ignore = "takes the whole timeout: only a load that never ends keeps a command waiting"]
     fn a_script_command_dropped_while_a_load_hangs_fails_with_the_cause() {
-        let rt = open(HashMap::new(), Some(std::sync::Arc::new(Hanging)), None)
-            .blocking_recv()
-            .unwrap()
-            .unwrap();
+        let rt = open(
+            HashMap::new(),
+            Some(std::sync::Arc::new(Hanging)),
+            None,
+            None,
+        )
+        .blocking_recv()
+        .unwrap()
+        .unwrap();
         let _navigation = rt.send_navigate("/slow", false);
         let (reply, rx) = tokio::sync::oneshot::channel();
         super::send(super::Command::DropScript {
@@ -1767,7 +1875,7 @@ mod tests {
 
     #[test]
     fn a_script_thread_panic_fails_the_eval_and_kills_the_page() {
-        let rt = open(HashMap::new(), None, None)
+        let rt = open(HashMap::new(), None, None, None)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1796,14 +1904,14 @@ mod tests {
         .unwrap();
         let mounts = HashMap::from([("http://localhost/".to_string(), dir.clone())]);
         let url = url::Url::parse("http://localhost/crash.html").unwrap();
-        let opened = open(mounts, None, Some(url)).blocking_recv().unwrap();
+        let opened = open(mounts, None, Some(url), None).blocking_recv().unwrap();
         std::fs::remove_dir_all(dir).ok();
         assert_crashed(opened.map(|_| None));
     }
 
     #[test]
     fn a_script_thread_panic_fails_a_settle_under_way() {
-        let rt = open(HashMap::new(), None, None)
+        let rt = open(HashMap::new(), None, None, None)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1820,7 +1928,7 @@ mod tests {
 
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
-        let rt = open(HashMap::new(), None, None)
+        let rt = open(HashMap::new(), None, None, None)
             .blocking_recv()
             .unwrap()
             .unwrap();
