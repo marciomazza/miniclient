@@ -62,7 +62,8 @@ JS realm. An `Element` names its node by the WebDriver id Servo gives it. A meth
 page in one of three ways:
 
 - A WebDriver script command, run in Rust on the page's script thread, sent with
-  `View::script_command`: `find` and `find_all` without `text`.
+  `View::script_command`: `find` and `find_all` without `text`, and the reads `text`, `html`,
+  `inner_html`, `tag_name` and `parent`.
 
 - JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: `Wait::None` for reads,
   `Wait::Promise` for the public `eval()`, `Wait::Settle` for anything that changes the page.

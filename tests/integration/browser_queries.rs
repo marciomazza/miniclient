@@ -235,6 +235,9 @@ async fn element_removed_from_the_document_is_not_found() {
     assert_not_found(d.find_all("p", None).await);
     assert_not_found(d.find("p", Some("hi")).await);
     assert_not_found(d.text().await);
+    assert_not_found(d.tag_name().await);
+    assert_not_found(d.inner_html().await);
+    assert_not_found(d.html().await);
     assert_not_found(d.parent().await);
     assert_not_found(d.click().await);
 }
@@ -332,4 +335,25 @@ async fn closing_a_page_with_a_query_pending_leaves_other_pages_working() {
     assert!(other.find("body", None).await.unwrap().is_some());
     let fresh = blank_page(&mock).await;
     assert!(fresh.find("body", None).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn tag_name_is_upper_case_for_html_only() {
+    let page = page_with("<svg><linearGradient></linearGradient></svg>").await;
+    let svg = page.find("svg", None).await.unwrap().unwrap();
+    let gradient = svg.find("linearGradient", None).await.unwrap().unwrap();
+    let body = svg.parent().await.unwrap().unwrap();
+
+    assert_eq!(body.tag_name().await.unwrap(), "BODY");
+    assert_eq!(svg.tag_name().await.unwrap(), "svg");
+    assert_eq!(gradient.tag_name().await.unwrap(), "linearGradient");
+}
+
+#[tokio::test]
+async fn text_is_the_text_content_not_the_rendered_text() {
+    let html =
+        "<div id='d' style='display: none'>a<script>var x;</script><style>p {}</style>b</div>";
+    let page = page_with(html).await;
+    let d = page.find("#d", None).await.unwrap().unwrap();
+    assert_eq!(d.text().await.unwrap(), "avar x;p {}b");
 }

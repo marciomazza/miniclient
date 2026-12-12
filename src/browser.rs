@@ -398,20 +398,34 @@ impl Element {
         eval(&self.view, element_js(&self.handle, code), Wait::Promise).await
     }
 
+    async fn property(&self, name: &'static str) -> Result<JSValue, EvalError> {
+        self.view
+            .send_property(self.handle.clone(), name)
+            .await
+            .unwrap_or_else(|_| Err(closed()))
+    }
+
+    async fn string_property(&self, name: &'static str) -> Result<String, EvalError> {
+        match self.property(name).await? {
+            JSValue::String(value) => Ok(value),
+            other => Err(EvalError::Other(format!("unexpected {name} {other:?}"))),
+        }
+    }
+
     pub async fn text(&self) -> Result<String, EvalError> {
-        decode(self.read("this.textContent").await?)
+        self.string_property("textContent").await
     }
 
     pub async fn inner_html(&self) -> Result<String, EvalError> {
-        decode(self.read("this.innerHTML").await?)
+        self.string_property("innerHTML").await
     }
 
     pub async fn html(&self) -> Result<String, EvalError> {
-        decode(self.read("this.outerHTML").await?)
+        self.string_property("outerHTML").await
     }
 
     pub async fn tag_name(&self) -> Result<String, EvalError> {
-        decode(self.read("this.tagName").await?)
+        self.string_property("tagName").await
     }
 
     pub async fn attr(&self, name: &str) -> Result<Option<String>, EvalError> {
@@ -424,9 +438,11 @@ impl Element {
     /// The parent element, or `None` if it has none (e.g. the root `<html>` element, or it's
     /// been removed from the DOM).
     pub async fn parent(&self) -> Result<Option<Element>, EvalError> {
-        let found = "[root.parentElement].filter(Boolean)";
-        let parent = elements(&self.view, Some(&self.handle), found).await?;
-        Ok(parent.into_iter().next())
+        match self.property("parentElement").await? {
+            JSValue::Element(id) => Ok(Some(Element::new(self.view, id))),
+            JSValue::Null => Ok(None),
+            other => Err(EvalError::Other(format!("unexpected parent {other:?}"))),
+        }
     }
 
     /// Like [`Page::find`], scoped to this element's descendants.
@@ -630,6 +646,24 @@ mod tests {
         assert_eq!(page.find_all("p", None).await.unwrap().len(), 2);
         assert!(d.find("p", None).await.unwrap().is_some());
         assert_eq!(d.find_all("p", None).await.unwrap().len(), 2);
+
+        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
+    }
+
+    #[tokio::test]
+    async fn reads_send_no_javascript() {
+        let page = empty_page().await;
+        page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
+            .await
+            .unwrap();
+        let p = page.find("p", None).await.unwrap().unwrap();
+        let sent = EVALUATIONS.load(Ordering::Relaxed);
+
+        assert_eq!(p.tag_name().await.unwrap(), "P");
+        assert_eq!(p.text().await.unwrap(), "hi");
+        assert_eq!(p.inner_html().await.unwrap(), "hi");
+        assert_eq!(p.html().await.unwrap(), "<p>hi</p>");
+        assert!(p.parent().await.unwrap().is_some());
 
         assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
     }

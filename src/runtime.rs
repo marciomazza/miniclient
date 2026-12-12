@@ -114,6 +114,12 @@ enum Command {
         selector: String,
         reply: oneshot::Sender<Result<Vec<String>, EvalError>>,
     },
+    Property {
+        view: ViewId,
+        element: String,
+        name: &'static str,
+        reply: oneshot::Sender<Result<JSValue, EvalError>>,
+    },
     Act {
         view: ViewId,
         element: String,
@@ -458,6 +464,19 @@ async fn handle(command: Command) {
             let outcome = async {
                 let view = view(id)?;
                 view.unless_crashed(view.find(root, selector)).await
+            }
+            .await;
+            reply.send(outcome).ok();
+        }
+        Command::Property {
+            view: id,
+            element,
+            name,
+            reply,
+        } => {
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.property(element, name)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -828,6 +847,19 @@ impl View {
             (code, _) => Err(EvalError::Other(format!(
                 "the page refused to search: {code}"
             ))),
+        })
+    }
+
+    /// What the JS property `name` of the element with WebDriver id `element` holds.
+    async fn property(&self, element: String, name: &'static str) -> Result<JSValue, EvalError> {
+        let value = self
+            .script_command(|reply| {
+                WebDriverScriptCommand::GetElementProperty(element.clone(), name.into(), reply)
+            })
+            .await?;
+        value.map_err(|error| match error.error_code() {
+            "no such element" | "stale element reference" => not_found(&element),
+            code => EvalError::Other(format!("the page refused to read {name}: {code}")),
         })
     }
 
@@ -1291,6 +1323,22 @@ impl Handle {
             view: self.view,
             root,
             selector,
+            reply,
+        });
+        rx
+    }
+
+    /// What the JS property `name` of the element with WebDriver id `element` holds.
+    pub(crate) fn send_property(
+        &self,
+        element: String,
+        name: &'static str,
+    ) -> oneshot::Receiver<Result<JSValue, EvalError>> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Property {
+            view: self.view,
+            element,
+            name,
             reply,
         });
         rx
