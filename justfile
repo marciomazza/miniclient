@@ -73,7 +73,7 @@ servo-update rev="main":
     base=$(jj log --no-graph -r @- -T change_id)
     git read-tree "$new"
     git checkout-index -a -f
-    git diff --name-only --diff-filter=D "$old" "$new" | (cd servo && xargs -r rm -f --)
+    git diff --no-renames --name-only --diff-filter=D "$old" "$new" | (cd servo && xargs -r rm -f --)
     echo "$new" > servo.rev
     git update-ref --no-deref HEAD "$new"
     jj rebase --quiet -r @ -d "$tip"
