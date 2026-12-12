@@ -14,12 +14,22 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+      - name: Fetch Servo into servo/, keeping mini's patched files
+        run: bash scripts/fetch-servo.sh
+      # Servo's own build list, minus GStreamer: mini builds Servo without media-gstreamer.
+      - name: Install Servo's build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sed '/^#/d; /gst\|libges/d' servo/python/servo/platform/linux_packages/apt/apt_common.txt \
+            | xargs sudo apt-get install -y -q --no-install-recommends
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: v3-lint
-      - run: uv sync
-      - run: uv run prek run --all-files
+          key: v4-lint
+      # The extension is only built by clippy here; the stubs are enough for the Python checks.
+      - run: uv sync --no-install-project
+      - run: uv run --no-sync prek run --all-files
 
   test:
     runs-on: ubuntu-latest
@@ -32,13 +42,26 @@ jobs:
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           bash scripts/setup-vendor-htmx.sh
+      - name: Fetch Servo into servo/, keeping mini's patched files
+        run: bash scripts/fetch-servo.sh
+      # Servo's own build list, minus GStreamer: mini builds Servo without media-gstreamer.
+      - name: Install Servo's build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sed '/^#/d; /gst\|libges/d' servo/python/servo/platform/linux_packages/apt/apt_common.txt \
+            | xargs sudo apt-get install -y -q --no-install-recommends
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: v3-test
-      - run: cargo test
-      - run: uv sync
-      - run: uv run pytest tests/ -n auto --cov-report=term-missing
+          key: v4-test
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run
+      # A plain uv sync would build the extension in release, every crate again; maturin
+      # develop reuses the debug dependencies the Rust tests built.
+      - run: uv sync --no-install-project
+      - run: uvx maturin develop --uv
+      - run: uv run --no-sync pytest tests/ -n auto --cov-report=term-missing
       - uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
