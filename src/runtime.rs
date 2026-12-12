@@ -230,6 +230,12 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
     let local = tokio::task::LocalSet::new();
     local.block_on(&tokio, async move {
         ENGINE.with(|cell| *cell.borrow_mut() = Some(build_engine(Waker(notify.clone()))));
+        // Mesa closes its EGL display in an exit handler it registers when the rendering context
+        // is created. Exit handlers run in reverse order of registration, so the one registered
+        // before the engine started would run after Mesa's, and Servo would free its surfaces on
+        // a closed display and abort. Registering again here makes ours run first.
+        // SAFETY: registers a plain `extern "C"` function with no captured state.
+        unsafe { libc::atexit(shut_down) };
         let engine = engine();
         let mut tasks = tokio::task::JoinSet::new();
         let shutdown = loop {
