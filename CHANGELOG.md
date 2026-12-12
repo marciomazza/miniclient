@@ -10,6 +10,10 @@ A new major version: the page engine is now [Servo](https://servo.org), replacin
 (V8), jsdom and Stylo. The `Browser`/`Page`/`Element`/`AsyncPage` API stays, apart from the
 breaking changes below.
 
+Web-platform behaviour now comes from Servo: what earlier entries say about selectors, events,
+CSS, forms or the DOM described the previous engine and may no longer hold. Known differences
+from Chrome are in [Known regressions](docs/known-regressions.md); any other is a bug.
+
 ### Breaking
 
 - Mocks that serve HTML must say so: use `html=` instead of `text=` (e.g. in
