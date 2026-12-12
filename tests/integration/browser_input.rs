@@ -285,6 +285,77 @@ async fn a_textarea_commits_a_fill_only_once() {
     assert_eq!(seen, ["change:true"]);
 }
 
+const TEXT_CONTROLS: [&str; 2] = ["<input id='target'>", "<textarea id='target'></textarea>"];
+
+#[tokio::test]
+async fn fill_with_an_empty_value_into_an_empty_control_fires_nothing() {
+    let mock = MockFetchBackend::new();
+    for html in TEXT_CONTROLS {
+        let page = page_with(&mock, html).await;
+        record(&page, &["input", "change"]).await;
+
+        let target = page.find("#target", None).await.unwrap().unwrap();
+        target.fill("").await.unwrap();
+
+        let seen: Vec<String> = eval(&page, "seen").await;
+        assert!(seen.is_empty(), "{html}: {seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn fill_with_the_current_value_fires_input_but_no_change() {
+    let mock = MockFetchBackend::new();
+    for html in [
+        "<input id='target' value='old'>",
+        "<textarea id='target'>old</textarea>",
+    ] {
+        let page = page_with(&mock, html).await;
+        record(&page, &["input", "change"]).await;
+
+        let target = page.find("#target", None).await.unwrap().unwrap();
+        target.fill("old").await.unwrap();
+
+        let seen: Vec<String> = eval(&page, "seen").await;
+        assert_eq!(seen, ["input:true"], "{html}");
+    }
+}
+
+#[tokio::test]
+async fn typing_then_deleting_it_fires_no_change_on_blur() {
+    let mock = MockFetchBackend::new();
+    for html in TEXT_CONTROLS {
+        let page = page_with(&mock, html).await;
+        record(&page, &["input", "change"]).await;
+
+        let target = page.find("#target", None).await.unwrap().unwrap();
+        // U+E003 is WebDriver's Backspace.
+        target.r#type("a\u{E003}").await.unwrap();
+        target.eval("this.blur()").await.unwrap();
+
+        let seen: Vec<String> = eval(&page, "seen").await;
+        assert_eq!(seen, ["input:true", "input:true"], "{html}");
+    }
+}
+
+#[tokio::test]
+async fn a_focus_event_from_the_page_keeps_the_typed_change() {
+    let mock = MockFetchBackend::new();
+    for html in TEXT_CONTROLS {
+        let page = page_with(&mock, html).await;
+        record(&page, &["change"]).await;
+
+        let target = page.find("#target", None).await.unwrap().unwrap();
+        target.r#type("a").await.unwrap();
+        target
+            .eval("this.dispatchEvent(new FocusEvent('focus')); this.blur()")
+            .await
+            .unwrap();
+
+        let seen: Vec<String> = eval(&page, "seen").await;
+        assert_eq!(seen, ["change:true"], "{html}");
+    }
+}
+
 #[tokio::test]
 async fn fill_sets_a_date_or_color_and_dispatches_input_and_change() {
     let mock = MockFetchBackend::new();

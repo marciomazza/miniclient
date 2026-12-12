@@ -146,6 +146,9 @@ pub(crate) struct HTMLInputElement {
     /// <https://html.spec.whatwg.org/multipage/#user-validity>
     user_validity: Cell<bool>,
     changed_by_user_while_focused: Cell<bool>,
+    /// The value when the element last gained focus: losing focus fires `change` only if the
+    /// user's edits left a different one.
+    value_when_focused: DomRefCell<TracedDOMString>,
 
     /// <https://w3c.github.io/selection-api/#dfn-has-scheduled-selectionchange-event>
     has_scheduled_selectionchange_event: Cell<bool>,
@@ -205,6 +208,7 @@ impl HTMLInputElement {
             internal_value: Default::default(),
             user_validity: Cell::new(false),
             changed_by_user_while_focused: Cell::new(false),
+            value_when_focused: Default::default(),
             form_owner: Default::default(),
             labels_node_list: MutNullableDom::new(None),
             validity_state: Default::default(),
@@ -439,7 +443,8 @@ impl HTMLInputElement {
 
     #[inline]
     pub(crate) fn changed_by_user_while_focused(&self) -> bool {
-        self.changed_by_user_while_focused.get()
+        self.changed_by_user_while_focused.get() &&
+            *self.value_when_focused.borrow() != *self.original_user_input().str()
     }
 
     pub(crate) fn set_user_validity(&self, no_gc: &NoGC, value: bool) {
@@ -2512,6 +2517,10 @@ impl HTMLInputElement {
                 .embedder_controls()
                 .hide_embedder_control_for_element(self.upcast());
         } else if *event_type == *"focus" {
+            // A focus event the page dispatches itself focuses nothing.
+            if event.upcast::<Event>().IsTrusted() {
+                *self.value_when_focused.borrow_mut() = self.original_user_input().traced();
+            }
             let input_type = &*self.input_type();
             let Ok(mut input_method_type) = input_type.try_into() else {
                 return;
