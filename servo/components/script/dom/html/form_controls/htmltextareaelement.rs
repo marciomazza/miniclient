@@ -21,6 +21,7 @@ use style::attr::AttrValue;
 use stylo_dom::ElementState;
 
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::EventBinding::Event_Binding::EventMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLFormElementBinding::SelectionMode;
 use crate::dom::bindings::codegen::Bindings::HTMLTextAreaElementBinding::HTMLTextAreaElementMethods;
 use crate::dom::bindings::error::ErrorResult;
@@ -62,6 +63,9 @@ pub(crate) struct HTMLTextAreaElement {
     /// <https://html.spec.whatwg.org/multipage/#user-validity>
     user_validity: Cell<bool>,
     changed_by_user_while_focused: Cell<bool>,
+    /// The value when the element last gained focus: losing focus fires `change` only if the
+    /// user's edits left a different one.
+    value_when_focused: RefCell<TracedDOMString>,
     form_owner: MutNullableDom<HTMLFormElement>,
     labels_node_list: MutNullableDom<NodeList>,
     validity_state: MutNullableDom<ValidityState>,
@@ -138,6 +142,7 @@ impl HTMLTextAreaElement {
             value_dirty: Cell::new(false),
             user_validity: Cell::new(false),
             changed_by_user_while_focused: Cell::new(false),
+            value_when_focused: Default::default(),
             form_owner: Default::default(),
             labels_node_list: Default::default(),
             validity_state: Default::default(),
@@ -189,6 +194,10 @@ impl HTMLTextAreaElement {
                 .embedder_controls()
                 .hide_embedder_control_for_element(self.upcast());
         } else if *event_type == *"focus" {
+            // A focus event the page dispatches itself focuses nothing.
+            if event.upcast::<Event>().IsTrusted() {
+                *self.value_when_focused.borrow_mut() = self.Value().traced();
+            }
             // If there is a Document selection collapse it. This isn't really specified
             // and there are quite a few open specification issues about the interaction
             // of input and Document selection:
@@ -638,7 +647,9 @@ impl HTMLTextAreaElement {
     /// validity and fires `change`, which a `textarea` also gets when its value was changed
     /// by the user.
     pub(crate) fn commit_user_changes(&self, cx: &mut JSContext) {
-        if self.changed_by_user_while_focused.replace(false) {
+        if self.changed_by_user_while_focused.replace(false) &&
+            *self.value_when_focused.borrow() != *self.Value().str()
+        {
             self.set_user_validity(cx.no_gc(), true);
             self.upcast::<EventTarget>()
                 .fire_bubbling_event(cx, atom!("change"));
