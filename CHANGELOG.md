@@ -33,6 +33,11 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
 ### Changed
 
 - Pages get real layout, and form-associated custom elements work again.
+- The `JavaScriptError` a `Page` or `Element` method other than `eval()` raises has `stack` set
+  to `None`, and "Element not found (handle …)" names the element by an opaque id, no longer a
+  number.
+- `fill()` on an `<input>` or `<textarea>` inside a `<fieldset disabled>` fails with "Element is
+  not editable".
 
 ### Added
 

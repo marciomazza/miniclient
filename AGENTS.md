@@ -39,7 +39,7 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   [docs/development.md#servo-checkout](docs/development.md#servo-checkout) before touching it,
   committing to it or pushing. One process-wide Servo runs on a thread of its own
   (`src/runtime.rs`), and each `Page` in `src/browser.rs` is one `WebView`.
-- `src/mini.js` is injected into every page as a user script, with the helpers the evals use
+- `src/mini.js` is injected into every page as a user script, with what `eval()` runs through
   and the fetch, XHR and timer wrappers settle counts.
 - **Network**: each `WebView`'s `Delegate` (`src/runtime.rs`) answers every load, in order: the
   blank boot page, the `/__mini_rust/` calls, the `mounts`, then the fetch backend at Servo's
@@ -58,14 +58,14 @@ More details about htmx:
 
 Page and element methods live in the Rust core, `src/browser.rs`; the Python classes only
 forward to them. There is no direct API to DOM or htmx objects — they live inside the page's
-JS realm. An `Element` names its node by the WebDriver id Servo gives it. A method reaches the
-page in one of three ways:
+JS realm. An `Element` names its node by the WebDriver id Servo gives it. Only `eval()` sends
+JavaScript to the page; a method reaches it in one of three ways:
 
 - A script command, run in Rust on the page's script thread, sent with
-  `runtime::Handle::send_find`, `send_property` or `send_attribute`: `find`, `find_all` and
-  the reads `text`, `html`, `inner_html`, `tag_name`, `parent` and `attr`. It is one of Servo's
-  WebDriver commands where that means the same, else a `MiniScriptCommand`, which mini's Servo
-  patch adds in `servo/components/shared/embedder/mini.rs`.
+  `runtime::Handle::send_url`, `send_find`, `send_property` or `send_attribute`: `url`, `find`,
+  `find_all` and the reads `text`, `html`, `inner_html`, `tag_name`, `parent` and `attr`. It
+  is one of Servo's WebDriver commands where that means the same, else a `MiniScriptCommand`,
+  which mini's Servo patch adds in `servo/components/shared/embedder/mini.rs`.
 - An action, sent with `send_act`. `click`, `fill` and `type` deliver trusted user input
   through Servo's embedder input API, and `MiniScriptCommand`s do what surrounds the events:
   the point of the click, the checks, focus and selection of `fill` and `type`, the blur that
@@ -73,10 +73,11 @@ page in one of three ways:
   each. One that reads layout first restyles the document, as Servo does not invalidate
   `:has()`.
 - JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: the public `eval()` of a
-  page or an element, with `Wait::Promise`, and `Page.url`.
+  page or an element, with `Wait::Promise`.
 
-Every method that changes the page then waits for it to settle, probing `__mini.busy` in
-JavaScript.
+The runtime itself sends two more scripts: the probe of `__mini.busy`, with which every method
+that changes the page waits for it to settle, and the binding of each registered Rust function
+in a new document. A test in `src/browser.rs` fails when a method sends any other.
 
 For naming and quoting conventions in these JS eval strings, see
 [docs/coding-standards.md](docs/coding-standards.md).

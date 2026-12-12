@@ -4,10 +4,6 @@
     if (globalThis.__mini) return;
     const indirectEval = eval;
 
-    // An `Element` on the Rust side names its node by its WebDriver id, which answers null
-    // once the node has left the document.
-    const deref = (id) => window.webdriverElement(id);
-
     // What a settle waits for: requests in flight, including the body read (htmx swaps after
     // `await response.text()`), and short timers (htmx `delay:`, debounces). Longer timers and
     // intervals are background work a test should not wait for.
@@ -216,12 +212,6 @@
         return JSON.stringify(result);
     };
 
-    const element = (handle) => {
-        const el = deref(handle);
-        if (!el) throw new Error("Element not found (handle " + handle + ")");
-        return el;
-    };
-
     // Rust callables registered on the runtime, reached through a synchronous request the
     // engine answers itself.
     const bindRust = (name) => {
@@ -257,23 +247,10 @@
 
     Object.defineProperty(globalThis, "__mini", {
         value: Object.freeze({
-            deref,
             run,
             take,
             bindRust,
             busy,
-            async withElement(handle, action) {
-                await action(element(handle));
-            },
-            submit(handle) {
-                const el = element(handle);
-                if (el.tagName !== "FORM") {
-                    throw new Error(
-                        "requestSubmit() only works on <form> elements (handle " + handle + ")",
-                    );
-                }
-                el.requestSubmit();
-            },
         }),
     });
 })();

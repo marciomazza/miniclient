@@ -62,8 +62,8 @@ pub enum Wait {
     /// Also resolve a returned promise, but not unrelated pending page work -- a script may
     /// legitimately own a long-lived timer.
     Promise,
-    /// Also wait until no load, request or short timer is pending. For page interactions: a
-    /// click handler can fire a fetch it never returns (htmx's own dispatch does).
+    /// Also wait until no load, request or short timer is pending, for a script that starts work
+    /// it does not return. Only the Rust API's `eval` takes it: the actions settle on their own.
     Settle,
 }
 
@@ -438,14 +438,21 @@ pub(crate) fn syntax_error(message: String) -> EvalError {
     js_error("SyntaxError", message)
 }
 
-/// How many scripts were sent to pages, for the tests of methods that must send none.
+/// Every script sent to a page, for the test that only the general eval sends any of its own.
+/// Other tests of the process would add theirs: it holds with a process per test, as in nextest.
 #[cfg(test)]
-pub(crate) static EVALUATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static SCRIPTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// How many of those were settle probes, which every method that changes the page sends.
-#[cfg(test)]
-pub(crate) static PROBES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The one place that sends a page a script, so that [`SCRIPTS`] misses none.
+fn evaluate_javascript(
+    webview: &WebView,
+    script: &str,
+    callback: impl FnOnce(Result<JSValue, JavaScriptEvaluationError>) + 'static,
+) {
+    #[cfg(test)]
+    SCRIPTS.lock().expect("poisoned").push(script.into());
+    webview.evaluate_javascript(script, callback);
+}
 
 async fn handle(command: Command) {
     match command {
@@ -729,9 +736,7 @@ impl View {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let (tx, rx) = oneshot::channel();
-            #[cfg(test)]
-            EVALUATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.webview.evaluate_javascript(script, move |result| {
+            evaluate_javascript(&self.webview, script, move |result| {
                 tx.send(result).ok();
             });
             match rx.await.map_err(|_| closed())? {
@@ -824,8 +829,6 @@ impl View {
         let mut fresh = true;
         poll_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
-            #[cfg(test)]
-            PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let busy = self
                 .evaluate(&format!("globalThis.__mini ? __mini.busy({fresh}) : 0"))
                 .await?;
@@ -1315,7 +1318,7 @@ impl WebViewDelegate for Delegate {
                 .map(|name| bind_rust_js(name))
                 .collect::<Vec<_>>()
                 .join(";");
-            webview.evaluate_javascript(&script, |_| {});
+            evaluate_javascript(&webview, &script, |_| {});
         }
     }
 

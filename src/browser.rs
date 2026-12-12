@@ -16,12 +16,8 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
 
-/// Wraps `code` in a strict-mode function bound to the element as `this`, throwing if the
-/// element's gone (removed from the DOM, or of an earlier document). Binding a custom `this`
-/// requires a function, so declarations inside never reach `globalThis` regardless -- unlike the
-/// top-level scripts [`eval`] runs directly against `globalThis` with no wrapper
-/// at all. Strict mode adds one more difference from that unwrapped case: an undeclared
-/// assignment throws instead of silently creating a global.
+/// A script that runs `code` with the element as `this`, throwing if the element is gone. The
+/// strict-mode function that takes to bind keeps what `code` declares or assigns off `globalThis`.
 fn element_js(handle: &str, code: &str) -> String {
     format!(
         "(function () {{\n  'use strict';\n  if (!this) throw new Error({});\n  return eval({});\n}}).call(window.webdriverElement({}));",
@@ -394,11 +390,9 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use std::sync::atomic::Ordering;
-
     use super::{Browser, JSValue, Page};
     use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
-    use crate::runtime::{EVALUATIONS, PROBES, Wait};
+    use crate::runtime::{EvalError, SCRIPTS, Wait};
 
     /// Answers every request with an empty HTML document.
     struct Empty;
@@ -470,143 +464,153 @@ mod tests {
         assert!(page.find("#nope", None).await.unwrap().is_none());
     }
 
-    #[tokio::test]
-    async fn find_without_text_sends_no_javascript() {
-        let page = empty_page().await;
-        page.eval(
-            r#"document.body.innerHTML = '<div id="d"><p>a</p><p>b</p></div>';"#.into(),
-            Wait::None,
-        )
-        .await
-        .unwrap();
-        let sent = EVALUATIONS.load(Ordering::Relaxed);
+    /// The general eval, of the page or of an element, and its wait for a promise.
+    const EVAL: [&str; 2] = [
+        "globalThis.__mini ? __mini.run(",
+        "globalThis.__mini ? __mini.take(",
+    ];
+    /// The eval of a script that returns no promise.
+    const RUN: [&str; 1] = ["globalThis.__mini ? __mini.run("];
+    /// The settle probe. Wrappers injected into the page count its requests and timers, which
+    /// Servo's fetch, XHR and timer code would have to be patched to count in Rust.
+    const PROBE: &str = "globalThis.__mini ? __mini.busy(";
+    /// The binding of a registered Rust function, which gives each new document a global.
+    const BIND: &str = "__mini.bindRust(";
+    /// That binding at registration, which goes through the eval.
+    const BIND_NOW: &str = r#"globalThis.__mini ? __mini.run("__mini.bindRust("#;
 
-        let d = page.find("#d", None).await.unwrap().unwrap();
-        assert_eq!(page.find_all("p", None).await.unwrap().len(), 2);
-        assert!(d.find("p", None).await.unwrap().is_some());
-        assert_eq!(d.find_all("p", None).await.unwrap().len(), 2);
+    /// Awaits `call`, failing unless the scripts it sent the page start with each of `expected`
+    /// and with nothing else.
+    async fn sending<T>(
+        method: &str,
+        expected: &[&str],
+        call: impl Future<Output = Result<T, EvalError>>,
+    ) -> T {
+        SCRIPTS.lock().unwrap().clear();
+        let value = call.await.unwrap();
+        let scripts = SCRIPTS.lock().unwrap();
+        for script in scripts.iter() {
+            let known = expected.iter().any(|origin| script.starts_with(origin));
+            assert!(known, "{method} sent {script}");
+        }
+        for origin in expected {
+            let sent = scripts.iter().any(|script| script.starts_with(origin));
+            assert!(sent, "{method} sent no {origin}");
+        }
+        value
+    }
 
-        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
+    /// The public methods this file declares on `Page` and `Element`.
+    fn declared() -> Vec<String> {
+        let mut owner = None;
+        let mut methods = Vec::new();
+        for line in include_str!("browser.rs").lines() {
+            if let Some(header) = line.strip_prefix("impl ") {
+                owner = ["Page", "Element"]
+                    .into_iter()
+                    .find(|name| header == format!("{name} {{"));
+            } else if line == "}" {
+                owner = None;
+            } else if let (Some(owner), Some(method)) = (owner, line.strip_prefix("    pub ")) {
+                let method = method
+                    .trim_start_matches("async ")
+                    .trim_start_matches("fn ");
+                let name = method.split('(').next().unwrap();
+                methods.push(format!("{owner}::{name}"));
+            }
+        }
+        methods.sort();
+        methods
     }
 
     #[tokio::test]
-    async fn reads_send_no_javascript() {
-        let page = empty_page().await;
-        page.eval("document.body.innerHTML = '<p>hi</p>';".into(), Wait::None)
-            .await
-            .unwrap();
-        let p = page.find("p", None).await.unwrap().unwrap();
-        let sent = EVALUATIONS.load(Ordering::Relaxed);
-
-        assert_eq!(p.tag_name().await.unwrap(), "P");
-        assert_eq!(p.text().await.unwrap(), "hi");
-        assert_eq!(p.inner_html().await.unwrap(), "hi");
-        assert_eq!(p.html().await.unwrap(), "<p>hi</p>");
-        assert!(p.parent().await.unwrap().is_some());
-
-        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
-    }
-
-    #[tokio::test]
-    async fn attr_and_find_with_text_send_no_javascript() {
-        let page = empty_page().await;
-        page.eval(
-            r#"document.body.innerHTML = '<div id="d"><p>a</p><p>b</p></div>';"#.into(),
-            Wait::None,
-        )
-        .await
-        .unwrap();
-        let d = page.find("#d", None).await.unwrap().unwrap();
-        let sent = EVALUATIONS.load(Ordering::Relaxed);
-
-        assert_eq!(d.attr("id").await.unwrap().as_deref(), Some("d"));
-        assert!(page.find("p", Some("b")).await.unwrap().is_some());
-        assert_eq!(page.find_all("p", Some("b")).await.unwrap().len(), 1);
-        assert!(d.find("p", Some("b")).await.unwrap().is_some());
-        assert_eq!(d.find_all("p", Some("b")).await.unwrap().len(), 1);
-
-        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
-    }
-
-    /// How many scripts were sent to pages, settle probes aside.
-    fn scripts_sent() -> usize {
-        EVALUATIONS.load(Ordering::Relaxed) - PROBES.load(Ordering::Relaxed)
-    }
-
-    #[tokio::test]
-    async fn click_fill_and_type_send_no_javascript_but_settle_probes() {
-        let page = empty_page().await;
-        page.eval(
-            r#"document.body.innerHTML =
-                 '<button>go</button><input id="text"><input id="date" type="date">';"#
-                .into(),
-            Wait::None,
-        )
-        .await
-        .unwrap();
-        let button = page.find("button", None).await.unwrap().unwrap();
-        let text = page.find("#text", None).await.unwrap().unwrap();
-        let date = page.find("#date", None).await.unwrap().unwrap();
-        let sent = scripts_sent();
-
-        button.click().await.unwrap();
-        text.fill("bc").await.unwrap();
-        date.fill("2026-12-11").await.unwrap();
-        text.r#type("a").await.unwrap();
-
-        assert_eq!(scripts_sent(), sent);
-        assert!(PROBES.load(Ordering::Relaxed) > 0);
-        assert_eq!(
-            text.property("value").await.unwrap(),
-            JSValue::String("abc".into())
-        );
-    }
-
-    #[tokio::test]
-    async fn select_option_trigger_and_request_submit_send_no_javascript_but_settle_probes() {
-        let page = empty_page().await;
-        page.eval(
-            r#"document.body.innerHTML = '<select><option>a</option><option>b</option></select>' +
-                 '<form onsubmit="event.preventDefault(); this.dataset.asked = 1"></form>';"#
-                .into(),
-            Wait::None,
-        )
-        .await
-        .unwrap();
-        let select = page.find("select", None).await.unwrap().unwrap();
-        let form = page.find("form", None).await.unwrap().unwrap();
-        let sent = scripts_sent();
-
-        assert_eq!(select.select_option(&["b".into()]).await.unwrap(), ["b"]);
-        select.trigger("change", None).await.unwrap();
-        form.request_submit().await.unwrap();
-
-        assert_eq!(scripts_sent(), sent);
-        assert!(PROBES.load(Ordering::Relaxed) > 0);
-        assert_eq!(form.attr("data-asked").await.unwrap().as_deref(), Some("1"));
-    }
-
-    #[tokio::test]
-    async fn url_sends_no_javascript() {
-        let page = empty_page().await;
-        let sent = EVALUATIONS.load(Ordering::Relaxed);
-
-        assert_eq!(page.url().await.unwrap(), "http://localhost/");
-
-        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
-    }
-
-    #[tokio::test]
-    async fn new_page_and_goto_send_no_javascript_but_settle_probes() {
+    async fn only_the_general_eval_sends_javascript_of_its_own() {
+        let senders = include_str!("runtime.rs").matches(".evaluate_javascript(");
+        assert_eq!(senders.count(), 1, "a script that `SCRIPTS` would miss");
         let browser = browser();
-        let sent = scripts_sent();
+        let page = sending("Browser::new_page", &[PROBE], browser.new_page("/")).await;
+        let mut exercised = Vec::new();
+        let mut on = |method: &'static str| {
+            exercised.push(method.to_string());
+            method
+        };
 
-        let page = browser.new_page("/").await.unwrap();
-        page.goto("/next").await.unwrap();
+        let callable = Arc::new(|_| serde_json::Value::Null);
+        let bound = page.register_rust_function("host".into(), callable);
+        sending(on("Page::register_rust_function"), &[BIND_NOW], bound).await;
+        sending(on("Page::goto"), &[PROBE, BIND], page.goto("/next")).await;
+        let url = sending(on("Page::url"), &[], page.url()).await;
+        assert_eq!(url, "http://localhost/next");
+        let html_js = r#"document.body.innerHTML = '<p id="p">a</p><button>go</button>' +
+            '<input id="text"><input id="date" type="date">' +
+            '<select><option>a</option><option>b</option></select>' +
+            '<form onsubmit="event.preventDefault(); this.dataset.asked = host()"></form>'"#;
+        sending(
+            on("Page::eval"),
+            &RUN,
+            page.eval(html_js.into(), Wait::None),
+        )
+        .await;
 
-        assert_eq!(scripts_sent(), sent);
-        assert!(PROBES.load(Ordering::Relaxed) > 0);
-        assert_eq!(page.url().await.unwrap(), "http://localhost/next");
+        let body = sending(on("Page::find"), &[], page.find("body", None)).await;
+        let body = body.unwrap();
+        let found = sending(on("Page::find_all"), &[], page.find_all("p", Some("a"))).await;
+        assert_eq!(found.len(), 1);
+        let p = sending(on("Element::find"), &[], body.find("p", Some("a"))).await;
+        let p = p.unwrap();
+        let found = sending(on("Element::find_all"), &[], body.find_all("input", None)).await;
+        let [text, date] = found.try_into().ok().unwrap();
+        let find = async |selector| Ok(page.find(selector, None).await?.unwrap());
+        let button = sending("Page::find", &[], find("button")).await;
+        let select = sending("Page::find", &[], find("select")).await;
+        let form = sending("Page::find", &[], find("form")).await;
+
+        let width_js = "Promise.resolve(this.offsetWidth)";
+        let width = sending(on("Element::eval"), &EVAL, p.eval(width_js)).await;
+        assert!(width.is_some());
+        assert_eq!(sending(on("Element::text"), &[], p.text()).await, "a");
+        assert_eq!(
+            sending(on("Element::inner_html"), &[], p.inner_html()).await,
+            "a"
+        );
+        let html = sending(on("Element::html"), &[], p.html()).await;
+        assert_eq!(html, r#"<p id="p">a</p>"#);
+        assert_eq!(
+            sending(on("Element::tag_name"), &[], p.tag_name()).await,
+            "P"
+        );
+        let id = sending(on("Element::attr"), &[], p.attr("id")).await;
+        assert_eq!(id.as_deref(), Some("p"));
+        let parent = sending(on("Element::parent"), &[], p.parent()).await;
+        assert!(parent.is_some());
+
+        sending(on("Element::click"), &[PROBE], button.click()).await;
+        sending(on("Element::fill"), &[PROBE], text.fill("bc")).await;
+        sending(on("Element::fill"), &[PROBE], date.fill("2026-12-11")).await;
+        sending(on("Element::r#type"), &[PROBE], text.r#type("a")).await;
+        let picked = [String::from("b")];
+        let selecting = select.select_option(&picked);
+        let selected = sending(on("Element::select_option"), &[PROBE], selecting).await;
+        assert_eq!(selected, picked);
+        let triggering = select.trigger("change", None);
+        sending(on("Element::trigger"), &[PROBE], triggering).await;
+        let submitting = form.request_submit();
+        sending(on("Element::request_submit"), &[PROBE], submitting).await;
+        let value = text.property("value").await.unwrap();
+        assert_eq!(value, JSValue::String("abc".into()));
+        assert_eq!(
+            form.attr("data-asked").await.unwrap().as_deref(),
+            Some("null")
+        );
+
+        SCRIPTS.lock().unwrap().clear();
+        page.close();
+        exercised.push("Page::close".into());
+        assert!(SCRIPTS.lock().unwrap().is_empty());
+
+        exercised.sort();
+        exercised.dedup();
+        assert_eq!(exercised, declared());
     }
 
     #[tokio::test]
@@ -689,8 +693,7 @@ mod tests {
         assert!(p.text().await.is_err());
     }
 
-    /// [`Wait::None`] (backing read-only methods like `text`) never waits for the event loop to
-    /// drain; [`Wait::Settle`] (backing mutations and navigation) always does.
+    /// [`Wait::None`] never waits for the event loop to drain; [`Wait::Settle`] always does.
     /// A pending short timer distinguishes them: only the settle-waiting path observes its
     /// effect. Long enough that the page, which runs on its own, cannot fire it first.
     #[tokio::test]
