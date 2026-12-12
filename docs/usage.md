@@ -66,9 +66,23 @@ with browser.new_context() as context:
     other = context.new_page("http://localhost/account")
 ```
 
-No context sees what another one stored, so two contexts work as two users in one test.
+No context sees what another one stored, so two contexts work as two users in one test. Here
+`/login` sets a session cookie and `/` greets whoever is logged in:
+
+```python
+def test_two_users(browser):
+    with browser.new_context() as alice, browser.new_context() as bob:
+        page = alice.new_page("http://localhost/login?user=alice")
+        other = bob.new_page("http://localhost/login?user=bob")
+        page.goto("/")
+        other.goto("/")
+        assert page.find("h1").text == "Hello, alice"
+        assert other.find("h1").text == "Hello, bob"
+```
+
 `close()` a context (or use it as a context manager) to close every page it opened. Left open, it
-lasts as long as any of its pages.
+lasts as long as any of its pages. What contexts do not keep apart yet is in
+[Known limitations](architecture.md#known-limitations).
 
 ### Async
 

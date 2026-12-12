@@ -15,7 +15,7 @@ The trade-offs accepted with it:
 
 - Only one Servo instance can exist per process, so every `Page` shares cookies, storage and
   the HTTP cache, as tabs of one browser do. Isolating that state between pages is left for
-  later.
+  later. [ADR 0003](0003-servo-data-threads-per-context.md) has since done it, per context.
 - Requests are handed to the fetch backend at the point where Servo would call its HTTP
   client, after its own CORS, redirect, header and cookie handling. No sockets are involved,
   and mini stops reimplementing fetch.

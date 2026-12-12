@@ -78,5 +78,11 @@ behind prefs. `hidden="until-found"` is reflected, but find-in-page never reveal
 `Context` share a cookie jar, web storage and HTTP cache, kept in Servo data threads started for
 that context, and a page opened by the `Browser` is alone in its context. A context never sees
 what another one stored, open at the same time or not, and a `SharedWorker` serves the pages of
-its context only. `storage` events and `BroadcastChannel` are not kept apart between contexts of
-the same origin yet. To run tests in parallel, use separate processes (e.g. `pytest -n auto`).
+its context only. To run tests in parallel, use separate processes (e.g. `pytest -n auto`).
+
+**What contexts do not keep apart.** `storage` events and `BroadcastChannel` messages reach the
+pages of the same origin in every context of the process. IndexedDB is unavailable
+(`indexedDB` is undefined), and so are service workers: Servo keeps both behind prefs that mini
+leaves off, and a service worker would not use the data threads of its context. Servo's
+multiprocess mode is not supported, as it does not keep those threads running for a script
+process.
