@@ -53,6 +53,7 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   pyo3 `Page` class (imported there as `NativePage` to avoid colliding with the facade's own
   name) — one window/document/frame, no tabs, mirroring what Playwright's own
   `Browser.newPage()` returns.
+- The Python `Context` class wraps `AsyncContext`, the pyo3 `Context` class, the same way.
 
 More details about htmx:
 @vendor/htmx/src/skills/htmx-guidance.md

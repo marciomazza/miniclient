@@ -39,6 +39,10 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
 
 ### Added
 
+- `Browser.new_context()` opens a `Context`, like Playwright's `BrowserContext`: the pages its
+  `new_page()` opens share cookies, web storage and HTTP cache, and no other context sees them.
+  A page from `Browser.new_page()` stays alone in a context of its own. On an `AsyncBrowser` it
+  is a coroutine that gives an `AsyncContext`.
 - `XMLHttpRequest` works, and `<script type="module">` runs as a real module.
 - `Element.select_option()` picks the options of a `<select>` by value or label, as Playwright's
   does, and dispatches `input` and `change`.

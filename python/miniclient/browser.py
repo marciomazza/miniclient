@@ -9,6 +9,7 @@ import httpx2 as httpx
 
 from miniclient._miniclient import (
     Browser as NativeBrowser,
+    Context as NativeContext,
     Element as NativeElement,
     Page as NativePage,
     pump_windows,
@@ -16,14 +17,19 @@ from miniclient._miniclient import (
 )
 from miniclient.fetch import _make_fetch_op, new_client
 
-# Every native `Page` method is already async-facing; the facade adds nothing to it.
+# Every native `Page` and `Context` method is already async-facing; the facade adds nothing to
+# them.
 AsyncPage = NativePage
+AsyncContext = NativeContext
 
 
 class AsyncBrowser(NativeBrowser):
     """Opens `AsyncPage`s that share one transport and one set of mounts, keeping one blank page
     booted in the background so opening a page doesn't wait for it. `preboot=False` opens each
     page on the spot instead, saving that extra page.
+
+    `new_page()` opens a page with cookies, storage and HTTP cache of its own; the pages opened
+    by one `new_context()` share theirs.
 
     Every page's requests run on the event loop this is created in, so an ASGI app the transport
     serves sees the loop its fixtures set up -- create it in the loop the pages are used from.
@@ -60,7 +66,8 @@ class AsyncBrowser(NativeBrowser):
         return self
 
     async def aclose(self) -> None:
-        """Closes every page this opened, then the httpx client their requests go through."""
+        """Closes every page and context this opened, then the httpx client their requests go
+        through."""
         self.close()
         await self._httpx_client.aclose()
 
@@ -259,6 +266,33 @@ class Page:
             pass
 
 
+class Context:
+    """Synchronous facade over AsyncContext, driven by its `Browser`'s event loop.
+    `Browser.new_context()` opens one. Its pages share cookies, storage and HTTP cache, and no
+    other context sees them. It stays open until closed, or until it and its pages are gone.
+    """
+
+    def __init__(self, context: AsyncContext, loop: asyncio.AbstractEventLoop) -> None:
+        self._async = context
+        self._loop = loop
+
+    def new_page(self, url: str) -> Page:
+        """Open a page at `url`, fetching and loading its document as `goto()` does."""
+        if self._loop.is_closed():
+            raise RuntimeError("the context is closed")
+        return Page(self._loop.run_until_complete(self._async.new_page(url)), self._loop)
+
+    def close(self) -> None:
+        """Closes every page this opened. Closing twice is harmless."""
+        self._async.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
 class Browser:
     """Opens `Page`s that share one transport and one set of mounts; see `AsyncBrowser`, which
     this drives on an event loop of its own.
@@ -288,6 +322,10 @@ class Browser:
     def new_page(self, url: str) -> Page:
         """Open a page at `url`, fetching and loading its document as `goto()` does."""
         return Page(self._loop.run_until_complete(self._async.new_page(url)), self._loop)
+
+    def new_context(self) -> Context:
+        """Open a context, whose pages share cookies, storage and HTTP cache."""
+        return Context(self._loop.run_until_complete(self._async.new_context()), self._loop)
 
     def close(self) -> None:
         if self._loop.is_closed():

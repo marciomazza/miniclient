@@ -34,13 +34,14 @@ on exit.
 - `mounts` — a `dict[str, Path]` mapping a URL prefix to a local directory, so `<script>` tags can
   load local files (e.g. htmx itself or a bundle) without going through an HTTP request.
 - `preboot` — `True` by default: the `Browser` keeps a blank `WebView` booted for the next
-  `new_page()`. `False` boots each page's `WebView` when it opens, which is slower but saves the
-  memory of that spare `WebView`.
+  `new_page()` or the first page of the next `new_context()`. `False` boots each page's `WebView`
+  when it opens, which is slower but saves the memory of that spare `WebView`.
 
 The `Browser` boots the next page in the background, so opening a page per test is nearly free.
-Pages have their own DOM, cookies, web storage and HTTP cache, but share the `Browser`'s httpx
-client. `close()` the `Browser` (or use it as a context manager) to close every page it opened
-and its httpx client. With pytest:
+Every page has its own DOM and shares the `Browser`'s httpx client. A page from `new_page()` also
+has its own cookies, web storage and HTTP cache, while the pages of a [context](#contexts) share
+theirs. `close()` the `Browser` (or use it as a context manager) to close every page and context
+it opened and its httpx client. With pytest:
 
 ```python
 @pytest.fixture(scope="session")
@@ -53,9 +54,25 @@ def test_home(browser):
         ...
 ```
 
+### Contexts
+
+A page from `browser.new_page()` is alone in a context of its own. To open pages that share
+cookies, web storage and HTTP cache, as the tabs of one browser do, open them from the same
+context:
+
+```python
+with browser.new_context() as context:
+    page = context.new_page("http://localhost/")
+    other = context.new_page("http://localhost/account")
+```
+
+No context sees what another one stored, so two contexts work as two users in one test.
+`close()` a context (or use it as a context manager) to close every page it opened. Left open, it
+lasts as long as any of its pages.
+
 ### Async
 
-`AsyncBrowser` takes the same arguments, and its `new_page()` is a coroutine:
+`AsyncBrowser` takes the same arguments, and its `new_page()` and `new_context()` are coroutines:
 
 ```python
 from miniclient.browser import AsyncBrowser
@@ -63,6 +80,9 @@ from miniclient.browser import AsyncBrowser
 async with AsyncBrowser() as browser, await browser.new_page("http://localhost/") as page:
     ...
 ```
+
+`new_context()` gives an `AsyncContext`, whose `new_page()` is a coroutine too. Close it with
+`aclose()`, or use it in an `async with`.
 
 Every page's requests run on the event loop the `AsyncBrowser` was created in, so an ASGI app
 reached through `httpx_transport` sees the loop its fixtures set up. Create it in the loop the

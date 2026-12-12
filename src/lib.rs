@@ -102,10 +102,58 @@ impl Browser {
         Python::attach(|py| page.map(Page).map_err(|e| to_pyerr(py, e)))
     }
 
+    /// Open a context, whose pages share cookies, storage and HTTP cache.
+    async fn new_context(&self) -> PyResult<Context> {
+        let context = self.0.new_context().await;
+        Python::attach(|py| context.map(Context).map_err(|e| to_pyerr(py, e)))
+    }
+
+    /// Close every page and context this opened. Detaches from the interpreter for the same
+    /// reason as `Page.close`.
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| self.0.close());
+    }
+}
+
+/// Thin pyo3 wrapper around [`browser::Context`]. The Python facade exports it as
+/// `AsyncContext`.
+#[pyclass(module = "miniclient._miniclient")]
+struct Context(browser::Context);
+
+#[pymethods]
+impl Context {
+    /// Open a page at `url` that shares cookies, storage and HTTP cache with the other pages
+    /// of this context.
+    async fn new_page(&self, url: String) -> PyResult<Page> {
+        let page = self.0.new_page(&url).await;
+        Python::attach(|py| page.map(Page).map_err(|e| to_pyerr(py, e)))
+    }
+
     /// Close every page this opened. Detaches from the interpreter for the same reason as
     /// `Page.close`.
     fn close(&self, py: Python<'_>) {
         py.detach(|| self.0.close());
+    }
+
+    /// `close`, for the code that awaits it.
+    async fn aclose(&self) {
+        self.0.close();
+    }
+
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __exit__(&self, py: Python<'_>, _exc: Py<PyAny>, _value: Py<PyAny>, _tb: Py<PyAny>) {
+        self.close(py);
+    }
+
+    async fn __aenter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    async fn __aexit__(&self, _exc: Py<PyAny>, _value: Py<PyAny>, _tb: Py<PyAny>) {
+        self.0.close();
     }
 }
 
@@ -329,5 +377,6 @@ fn _miniclient(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pump_windows, m)?)?;
     m.add_class::<Page>()?;
     m.add_class::<Browser>()?;
+    m.add_class::<Context>()?;
     m.add_class::<Element>()
 }
