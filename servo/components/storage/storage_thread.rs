@@ -63,6 +63,21 @@ fn new_storage_thread_group(
     )
 }
 
+/// One group of storage threads that keeps web storage in memory, for [`DataThreads`] of a
+/// `WebView`.
+///
+/// [`DataThreads`]: servo_constellation_traits::DataThreads
+pub fn new_private_storage_threads(
+    mem_profiler_chan: MemProfilerChan,
+    storage_directory: &DataDirectory,
+) -> StorageThreads {
+    new_storage_thread_group(
+        StorageThreadType::Private,
+        storage_directory,
+        mem_profiler_chan,
+    )
+}
+
 pub fn new_storage_threads(
     mem_profiler_chan: MemProfilerChan,
     storage_directory: &DataDirectory,

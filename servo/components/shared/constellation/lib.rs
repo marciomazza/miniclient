@@ -8,14 +8,17 @@
 //! embedding/rendering layer all the way to script, thus it should have very minimal dependencies
 //! on other parts of Servo.
 
+mod data_threads;
 mod from_script_message;
 mod sharedworker;
 mod structured_data;
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 
 use accesskit::ActionRequest;
+pub use data_threads::DataThreads;
 use embedder_traits::user_contents::{
     UserContentManagerId, UserScript, UserScriptId, UserStyleSheet, UserStyleSheetId,
 };
@@ -76,6 +79,8 @@ pub enum EmbedderToConstellationMessage {
     Reload(WebViewId),
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
+    /// Keep the site data of a `WebView` about to be created in these threads.
+    SetWebViewDataThreads(WebViewId, Arc<DataThreads>),
     /// Create a new top level browsing context.
     NewWebView(ServoUrl, NewWebViewDetails),
     /// Close a top level browsing context.

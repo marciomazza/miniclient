@@ -5,6 +5,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::hash::Hash;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use accesskit::{
     Affine as AccesskitAffine, Node as AccesskitNode, NodeId, Rect as AccesskitRect, Role, TreeId,
@@ -237,6 +238,14 @@ impl WebView {
                         .expect("Should always be able to parse 'about:blank'."),
                 );
 
+                if let Some(data_threads) = builder.data_threads.take() {
+                    servo.constellation_proxy().send(
+                        EmbedderToConstellationMessage::SetWebViewDataThreads(
+                            webview.id(),
+                            data_threads,
+                        ),
+                    );
+                }
                 servo
                     .constellation_proxy()
                     .send(EmbedderToConstellationMessage::NewWebView(
@@ -1169,6 +1178,7 @@ pub struct WebViewBuilder {
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     create_new_webview_responder: Option<AutomaticResponder<Option<NewWebViewDetails>>>,
     user_content_manager: Option<Rc<UserContentManager>>,
+    data_threads: Option<Arc<crate::DataThreads>>,
     clipboard_delegate: Option<Rc<dyn ClipboardDelegate>>,
     #[cfg(feature = "gamepad")]
     gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
@@ -1189,6 +1199,7 @@ impl WebViewBuilder {
             delegate: Rc::new(DefaultWebViewDelegate),
             create_new_webview_responder: None,
             user_content_manager: None,
+            data_threads: None,
             clipboard_delegate: None,
             #[cfg(feature = "gamepad")]
             gamepad_delegate: None,
@@ -1233,6 +1244,13 @@ impl WebViewBuilder {
     /// to the `UserContentManager` will take effect only after the document is reloaded.
     pub fn user_content_manager(mut self, user_content_manager: Rc<UserContentManager>) -> Self {
         self.user_content_manager = Some(user_content_manager);
+        self
+    }
+
+    /// Keep the cookies, HTTP cache and storage of the `WebView` being created in
+    /// `data_threads`, shared only with the other `WebView`s created with them.
+    pub fn data_threads(mut self, data_threads: Arc<crate::DataThreads>) -> Self {
+        self.data_threads = Some(data_threads);
         self
     }
 

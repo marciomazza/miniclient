@@ -102,6 +102,7 @@ use style::global_style_data::StyleThreadPool;
 use webxr::WebXrRegistry;
 
 use crate::clipboard_delegate::StringRequest;
+use crate::data_threads::DataThreadsFactory;
 #[cfg(feature = "gamepad")]
 use crate::gamepad_delegate::{GamepadHapticEffectRequest, GamepadHapticEffectRequestType};
 use crate::geolocation_delegate::{PositionRequest, PositionWatch};
@@ -256,6 +257,7 @@ pub struct PendingHandledInputEvent {
 }
 
 struct ServoInner {
+    data_threads_factory: DataThreadsFactory,
     delegate: RefCell<Rc<dyn ServoDelegate>>,
     paint: Rc<RefCell<Paint>>,
     constellation_proxy: ConstellationProxy,
@@ -1100,6 +1102,12 @@ impl Servo {
         let private_storage_directory =
             DataDirectory::temporary_with_fallback(opts.cache_directory.as_deref());
 
+        let data_threads_factory = DataThreadsFactory {
+            devtools_sender: devtools_sender.clone(),
+            time_profiler_chan: time_profiler_chan.clone(),
+            embedder_proxy: net_embedder_proxy.clone(),
+            protocols: protocols.clone(),
+        };
         let (public_resource_threads, private_resource_threads, async_runtime) =
             new_resource_threads(
                 devtools_sender.clone(),
@@ -1145,6 +1153,7 @@ impl Servo {
         }
 
         Servo(Rc::new(ServoInner {
+            data_threads_factory,
             delegate: RefCell::new(Rc::new(DefaultServoDelegate)),
             paint,
             network_manager: Rc::new(RefCell::new(NetworkManager::new(
@@ -1234,6 +1243,12 @@ impl Servo {
 
     pub fn network_manager<'a>(&'a self) -> Ref<'a, NetworkManager> {
         self.0.network_manager.borrow()
+    }
+
+    /// Starts the threads that keep the site data of the `WebView`s built with them, apart
+    /// from that of every other `WebView`: see [`WebViewBuilder::data_threads`].
+    pub fn new_data_threads(&self) -> Arc<crate::DataThreads> {
+        self.0.data_threads_factory.create()
     }
 
     pub fn site_data_manager(&self) -> &SiteDataManager {

@@ -8,6 +8,7 @@
 
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use background_hang_monitor_api::{BackgroundHangMonitorControlMsg, HangAlert};
 use embedder_traits::ScriptToEmbedderChan;
@@ -19,12 +20,12 @@ use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::ScriptEventLoopId;
+use servo_base::id::{ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
-use servo_constellation_traits::ServiceWorkerManagerFactory;
+use servo_constellation_traits::{DataThreads, ServiceWorkerManagerFactory};
 
 use crate::Constellation;
 
@@ -54,6 +55,7 @@ impl EventLoop {
     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
         constellation: &mut Constellation<STF, SWF>,
         is_private: bool,
+        webview_id: WebViewId,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
             servo_base::generic_channel::channel().expect("Pipeline script chan");
@@ -62,16 +64,8 @@ impl EventLoop {
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
         let script_to_embedder_sender = ScriptToEmbedderChan::new(embedder_chan, eventloop_waker);
 
-        let resource_threads = if is_private {
-            constellation.private_resource_threads.clone()
-        } else {
-            constellation.public_resource_threads.clone()
-        };
-        let storage_threads = if is_private {
-            constellation.private_storage_threads.clone()
-        } else {
-            constellation.public_storage_threads.clone()
-        };
+        let (resource_threads, storage_threads, data_threads) =
+            constellation.data_threads(webview_id, is_private);
 
         let event_loop_id = ScriptEventLoopId::new();
         let initial_script_state = InitialScriptState {
@@ -106,12 +100,24 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
+            // shortcut: nothing holds the data threads until a script process exits, hold
+            // them before running a `WebView` with its own in multiprocess mode.
             Self::spawn_in_process(constellation, initial_script_state, is_private)?
         } else {
-            Self::spawn_in_thread(constellation, initial_script_state, is_private)
+            Self::spawn_in_thread(
+                constellation,
+                initial_script_state,
+                is_private,
+                data_threads,
+            )
         };
         #[cfg(not(feature = "multiprocess"))]
-        let event_loop = Self::spawn_in_thread(constellation, initial_script_state, is_private);
+        let event_loop = Self::spawn_in_thread(
+            constellation,
+            initial_script_state,
+            is_private,
+            data_threads,
+        );
 
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
@@ -122,6 +128,7 @@ impl EventLoop {
         constellation: &mut Constellation<STF, SWF>,
         initial_script_state: InitialScriptState,
         is_private: bool,
+        data_threads: Option<Arc<DataThreads>>,
     ) -> Self {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
@@ -135,6 +142,18 @@ impl EventLoop {
             constellation.image_cache_factory.clone(),
             background_hang_monitor_register,
         );
+        // A script thread runs on after its `WebView` closes and panics on a closed channel,
+        // so its data threads are held until it ends.
+        let join_handle = match data_threads {
+            Some(data_threads) => std::thread::Builder::new()
+                .name("DataThreadsHolder".to_owned())
+                .spawn(move || {
+                    let _ = join_handle.join();
+                    drop(data_threads);
+                })
+                .expect("Thread spawning failed"),
+            None => join_handle,
+        };
         constellation.add_event_loop_join_handle(join_handle);
 
         Self {

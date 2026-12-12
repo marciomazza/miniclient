@@ -60,6 +60,7 @@ mod from_embedder {
                 Self::MiniScriptCommand(..) => target!("MiniScriptCommand"),
                 Self::Reload(..) => target!("Reload"),
                 Self::LogEntry(..) => target!("LogEntry"),
+                Self::SetWebViewDataThreads(..) => target!("SetWebViewDataThreads"),
                 Self::NewWebView(..) => target!("NewWebView"),
                 Self::CloseWebView(..) => target!("CloseWebView"),
                 Self::SetWebViewHasSystemFocus(..) => target!("SetWebViewHasSystemFocus"),

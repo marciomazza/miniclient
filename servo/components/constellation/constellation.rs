@@ -408,6 +408,16 @@ pub struct Constellation<STF, SWF> {
     /// browsing.
     pub(crate) private_storage_threads: StorageThreads,
 
+    /// The data threads of the `WebView`s that have their own, which their event loops use in
+    /// place of the public and private ones.
+    pub(crate) webview_data_threads:
+        FxHashMap<WebViewId, Arc<servo_constellation_traits::DataThreads>>,
+
+    /// The data threads the SharedWorker managers of those `WebView`s use, held until each
+    /// manager has exited.
+    shared_worker_data_threads:
+        FxHashMap<ScriptEventLoopId, Arc<servo_constellation_traits::DataThreads>>,
+
     /// A channel for the constellation to send messages to the font
     /// cache thread.
     pub(crate) system_font_service: Arc<SystemFontServiceProxy>,
@@ -432,7 +442,7 @@ pub struct Constellation<STF, SWF> {
 
     /// <https://html.spec.whatwg.org/multipage/#shared-worker-manager>
     shared_worker_managers: HashMap<
-        (ImmutableOrigin, bool),
+        (ImmutableOrigin, bool, Option<usize>),
         (ScriptEventLoopId, GenericSender<SharedWorkerManagerMessage>),
     >,
     shared_worker_manager_hosts: HashMap<ScriptEventLoopId, SharedWorkerManagerHost>,
@@ -745,6 +755,8 @@ where
                     private_resource_threads: state.private_resource_threads,
                     public_storage_threads: state.public_storage_threads,
                     private_storage_threads: state.private_storage_threads,
+                    webview_data_threads: Default::default(),
+                    shared_worker_data_threads: Default::default(),
                     system_font_service: state.system_font_service,
                     sw_managers: Default::default(),
                     message_ports: Default::default(),
@@ -1002,7 +1014,7 @@ where
             return Ok(event_loop);
         }
 
-        let event_loop = EventLoop::spawn(self, is_private)?;
+        let event_loop = EventLoop::spawn(self, is_private, webview_id)?;
         if let Some(registered_domain_name) = registered_domain_name {
             self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
         }
@@ -1291,6 +1303,7 @@ where
                             self.process_manager.reap(process)
                         },
                     }
+                    self.shared_worker_data_threads.remove(&manager_id);
                 }
             },
             Request::ServiceWorkerManager(message) => {
@@ -1424,6 +1437,9 @@ where
                     history_handling,
                     TargetSnapshotParams::default(),
                 );
+            },
+            EmbedderToConstellationMessage::SetWebViewDataThreads(webview_id, data_threads) => {
+                self.webview_data_threads.insert(webview_id, data_threads);
             },
             // Create a new top level browsing context. Will use response_chan to return
             // the browsing context id.
@@ -2247,6 +2263,39 @@ where
         }
     }
 
+    /// The threads that keep the site data of a `WebView`: its own when it was created with
+    /// some. Those keep everything in memory, so they also serve when `is_private`.
+    pub(crate) fn data_threads(
+        &self,
+        webview_id: WebViewId,
+        is_private: bool,
+    ) -> (
+        ResourceThreads,
+        StorageThreads,
+        Option<Arc<servo_constellation_traits::DataThreads>>,
+    ) {
+        if let Some(data_threads) = self.webview_data_threads.get(&webview_id) {
+            let (resource_threads, storage_threads) = data_threads.threads();
+            (
+                resource_threads,
+                storage_threads,
+                Some(data_threads.clone()),
+            )
+        } else if is_private {
+            (
+                self.private_resource_threads.clone(),
+                self.private_storage_threads.clone(),
+                None,
+            )
+        } else {
+            (
+                self.public_resource_threads.clone(),
+                self.public_storage_threads.clone(),
+                None,
+            )
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#shared-worker-managerr>
     /// Implementations could use one per origin; that would not be observably different and enables more concurrency.
     fn connect_shared_worker(
@@ -2259,8 +2308,11 @@ where
             self.reject_shared_worker_connection(*request);
             return;
         };
+        // The script of a closed `WebView` runs a little longer, and its data threads are no
+        // longer known here.
         if self.shutting_down ||
             pipeline.webview_id != webview_id ||
+            !self.webviews.contains_key(&webview_id) ||
             request.creation.init.inherited_secure_context.is_none()
         {
             self.reject_shared_worker_connection(*request);
@@ -2268,18 +2320,14 @@ where
         }
         let origin = request.creation.init.origin.clone();
         let is_private = pipeline.event_loop.is_private();
-        let key = (origin.clone(), is_private);
-        let resource_threads = if is_private {
-            self.private_resource_threads.clone()
-        } else {
-            self.public_resource_threads.clone()
-        };
+        let (resource_threads, storage_threads, data_threads) =
+            self.data_threads(webview_id, is_private);
+        // A manager for each set of data threads: a worker is shared only by the `WebView`s
+        // that share their site data.
+        let data_threads_id = data_threads.as_ref().map(|threads| threads.id());
+        let key = (origin.clone(), is_private, data_threads_id);
         request.creation.init.resource_threads = resource_threads.clone();
-        request.creation.init.storage_threads = if is_private {
-            self.private_storage_threads.clone()
-        } else {
-            self.public_storage_threads.clone()
-        };
+        request.creation.init.storage_threads = storage_threads;
         request.creation.init.script_to_constellation_chan = self.script_sender.clone();
         request.creation.init.pipeline_id = pipeline_id;
         request.creation.init.online = self.online;
@@ -2306,6 +2354,10 @@ where
                 self.online,
             ));
             self.shared_worker_manager_hosts.insert(manager_id, host);
+            if let Some(data_threads) = data_threads {
+                self.shared_worker_data_threads
+                    .insert(manager_id, data_threads);
+            }
             self.shared_worker_managers
                 .insert(key.clone(), (manager_id, sender));
         }
@@ -2870,6 +2922,8 @@ where
                 let (own_sender, receiver) =
                     generic_channel::channel().expect("Failed to create IPC channel!");
 
+                // shortcut: service workers keep their site data in the public threads, give
+                // them the data threads of their `WebView` once `dom_serviceworker_enabled` is on.
                 let sw_senders = SWManagerSenders {
                     constellation_sender: self.sw_manager_sender.clone(),
                     resource_threads: self.public_resource_threads.clone(),
@@ -3763,6 +3817,15 @@ where
         // hide its tab in a tabbed browser).
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::WebViewClosed(webview_id));
+
+        if let Some(data_threads) = self.webview_data_threads.remove(&webview_id) &&
+            !(self.webview_data_threads.values()).any(|other| other.id() == data_threads.id())
+        {
+            // Dropping the sender of a SharedWorker manager stops it, and the `WebView`s its
+            // workers served are gone.
+            self.shared_worker_managers
+                .retain(|key, _| key.2 != Some(data_threads.id()));
+        }
 
         // Step 5. Remove traversable from the user agent's top-level traversable set.
         if let Some(mut webview) = self.webviews.remove(&webview_id) {

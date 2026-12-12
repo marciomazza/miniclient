@@ -1029,10 +1029,20 @@ impl FetchThread {
                     };
 
                     if core_resource_thread.send(message).is_err() {
-                        // In this case the connection with the resource threads has been
-                        // broken, so just assume that we are shutting down as any further
-                        // messaging is likely to be unreliable.
-                        break;
+                        // The data threads of a closed `WebView` exit with its last fetches
+                        // still queued here, while other resource threads go on.
+                        let mut callback = callback;
+                        let error = NetworkError::LoadCancelled;
+                        callback(FetchResponseMsg::ProcessResponse(
+                            request_builder_id,
+                            Err(error.clone()),
+                        ));
+                        callback(FetchResponseMsg::ProcessResponseEOF(
+                            request_builder_id,
+                            Err(error),
+                            ResourceFetchTiming::new(ResourceTimingType::Error),
+                        ));
+                        continue;
                     }
 
                     let preexisting_fetch =
