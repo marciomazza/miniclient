@@ -37,13 +37,13 @@ quotes over one that needs them: triple-quoted strings in Python and raw strings
 embedded code (JS, SQL, shell, etc.):
 
 ```rust
-const FILL_JS: &str = r#"function (value) {
+const RECORD_JS: &str = r#"function (value) {
     const html = "<div><p id='x'></p></div>";
 }"#;
 ```
 
 ## Writing JS eval strings
 
-DOM interaction is done by evaluating JavaScript in the page (see "DOM interaction" in
+Little of the DOM interaction still evaluates JavaScript in the page (see "DOM interaction" in
 `AGENTS.md`). Name a variable or constant holding a JS code string `js`, or with a `_js` suffix
-(e.g. `blur_js`, `FILL_JS`).
+(e.g. `element_js`, `RECORD_JS`).

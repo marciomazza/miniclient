@@ -4,7 +4,7 @@
 use crate::common;
 
 use _miniclient::browser::Page;
-use _miniclient::runtime::Wait;
+use _miniclient::runtime::{EvalError, Wait};
 use common::fetch_mock::{MockFetchBackend, blank_page, open};
 use common::{decode_outcome, js_error};
 
@@ -680,6 +680,166 @@ async fn select_option_rejects_what_it_cannot_select() {
     }
     let current: String = eval(&page, "document.querySelector('#target').value").await;
     assert_eq!(current, "g", "a failed select keeps the selection");
+}
+
+#[tokio::test]
+async fn trigger_builds_the_event_class_its_type_calls_for() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target'>").await;
+    page.eval(
+        "window.seen = [];
+         for (const type of ['keydown', 'click', 'made-up']) {
+           document.querySelector('#target').addEventListener(type, e =>
+             seen.push([e.constructor.name, e.key ?? null, e.clientX ?? null, e.bubbles]));
+         }"
+        .into(),
+        Wait::None,
+    )
+    .await
+    .unwrap();
+    let target = page.find("#target", None).await.unwrap().unwrap();
+
+    let key = serde_json::json!({"key": "Enter"});
+    target.trigger("keydown", Some(&key)).await.unwrap();
+    let point = serde_json::json!({"clientX": 5, "bubbles": true});
+    target.trigger("click", Some(&point)).await.unwrap();
+    target.trigger("made-up", None).await.unwrap();
+
+    let seen: Vec<(String, Option<String>, Option<f64>, bool)> = eval(&page, "seen").await;
+    assert_eq!(
+        seen,
+        [
+            ("KeyboardEvent".into(), Some("Enter".into()), None, false),
+            ("MouseEvent".into(), None, Some(5.0), true),
+            ("Event".into(), None, None, true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn trigger_rejects_an_init_its_event_class_cannot_take() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target'>").await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+
+    let init = serde_json::json!({"relatedTarget": 5});
+    let (name, message, _) = js_error(target.trigger("click", Some(&init)).await.map(|()| None));
+    let construct_js = "new MouseEvent('click', {relatedTarget: 5})";
+    let (thrown, thrown_message, _) = js_error(page.eval(construct_js.into(), Wait::None).await);
+    assert_eq!(thrown, "TypeError");
+    assert_eq!((name, message), (thrown, thrown_message));
+    assert_eq!(eval::<i32>(&page, "1 + 1").await, 2);
+}
+
+/// Has the conversion of an event's init throw `VALUE`, through a member the init inherits.
+const THROW_JS: &str = "Object.defineProperty(Object.prototype, 'bubbles', {
+    configurable: true,
+    get() { throw VALUE; },
+});";
+
+#[tokio::test]
+async fn trigger_reports_a_thrown_value_as_an_eval_does() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target'>").await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+
+    let moody_js = "Object.defineProperty(new Error('m'), 'name', {
+        get() { throw new Error('inner'); },
+    })";
+    for (value_js, name, message, text) in [
+        ("42", None, None, "42"),
+        ("{ message: 'm' }", None, Some("m"), "[object Object]"),
+        (
+            "new RangeError('m')",
+            Some("RangeError"),
+            Some("m"),
+            "RangeError: m",
+        ),
+        (moody_js, None, Some("m"), "uncaught exception"),
+        (
+            "{ toString() { throw 1; } }",
+            None,
+            None,
+            "uncaught exception",
+        ),
+    ] {
+        let throw_js = THROW_JS.replace("VALUE", &format!("({value_js})"));
+        page.eval(throw_js, Wait::None).await.unwrap();
+        let init = serde_json::json!({});
+        let Err(EvalError::Js(error)) = target.trigger("x", Some(&init)).await else {
+            panic!("{value_js} must fail the trigger");
+        };
+        let thrown = (error.name.as_deref(), error.message.as_deref());
+        assert_eq!(thrown, (name, message), "{value_js}");
+        assert_eq!(error.exception_message, text, "{value_js}");
+        assert_eq!(eval::<i32>(&page, "1 + 1").await, 2, "{value_js}");
+    }
+}
+
+const FORM_HTML: &str = "<form action='/save' method='post'><input name='x' required></form>";
+
+/// Records the `invalid` and `submit` events of the form of [`FORM_HTML`] in `window.seen`.
+async fn record_submission(page: &Page, on_submit_js: &str) {
+    let js = format!(
+        "window.seen = [];
+         document.querySelector('input').addEventListener('invalid', () => seen.push('invalid'));
+         document.querySelector('form').addEventListener('submit', event => {{
+           seen.push(`${{event.constructor.name}}:${{event.isTrusted}}`);
+           {on_submit_js}
+         }});"
+    );
+    page.eval(js, Wait::None).await.unwrap();
+}
+
+#[tokio::test]
+async fn request_submit_on_an_invalid_form_fires_invalid_and_does_not_submit() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, FORM_HTML).await;
+    record_submission(&page, "").await;
+    let requests = mock.requests().len();
+
+    let form = page.find("form", None).await.unwrap().unwrap();
+    form.request_submit().await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, ["invalid"]);
+    assert_eq!(mock.requests().len(), requests);
+}
+
+#[tokio::test]
+async fn request_submit_stopped_by_prevent_default_does_not_navigate() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, FORM_HTML).await;
+    record_submission(&page, "event.preventDefault();").await;
+    let requests = mock.requests().len();
+    page.find("input", None)
+        .await
+        .unwrap()
+        .unwrap()
+        .fill("1")
+        .await
+        .unwrap();
+
+    let form = page.find("form", None).await.unwrap().unwrap();
+    form.request_submit().await.unwrap();
+
+    let seen: Vec<String> = eval(&page, "seen").await;
+    assert_eq!(seen, ["SubmitEvent:true"]);
+    assert_eq!(mock.requests().len(), requests);
+}
+
+#[tokio::test]
+async fn request_submit_rejects_what_is_not_a_form() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<div id='target'></div>").await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    let (name, message, _) = js_error(target.request_submit().await.map(|()| None));
+    assert_eq!(name, "Error");
+    assert!(
+        message.starts_with("requestSubmit() only works on <form> elements (handle "),
+        "{message}"
+    );
 }
 
 #[tokio::test]

@@ -12,13 +12,6 @@ use tokio::sync::oneshot;
 use crate::headed;
 use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
 
-/// Decodes the JSON text an eval outcome carries into `T` -- `None` (JS `null`/`undefined`)
-/// decodes the same as a JSON `null` would.
-fn decode<T: serde::de::DeserializeOwned>(json: Option<String>) -> Result<T, EvalError> {
-    let json = json.unwrap_or_else(|| "null".to_string());
-    serde_json::from_str(&json).map_err(|e| EvalError::Other(e.to_string()))
-}
-
 fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
@@ -57,8 +50,6 @@ async fn find_all(
     Ok(ids.into_iter().map(|id| Element::new(*view, id)).collect())
 }
 
-/// [`Wait::None`] backs the read-only queries, [`Wait::Promise`] the generic `eval` escape
-/// hatches, and [`Wait::Settle`] every mutation and navigation.
 async fn eval(view: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome {
     view.send_eval(source, wait)
         .await
@@ -77,58 +68,6 @@ async fn slowmo() -> Result<(), EvalError> {
     }
     Ok(())
 }
-
-/// `dispatchEvent` needs the right constructor to see type-specific fields (e.g. `key` on a
-/// `KeyboardEvent`); anything not listed here still works as a plain `Event`.
-fn event_class(event_type: &str) -> &'static str {
-    match event_type {
-        "click" | "dblclick" | "mousedown" | "mouseup" | "mousemove" | "mouseover" | "mouseout"
-        | "mouseenter" | "mouseleave" => "MouseEvent",
-        "keydown" | "keyup" | "keypress" => "KeyboardEvent",
-        "focus" | "blur" => "FocusEvent",
-        "input" => "InputEvent",
-        "submit" => "SubmitEvent",
-        _ => "Event",
-    }
-}
-
-/// Deliberately not run through `element_js`'s `this`-scoping: `__mini.withElement` derefs
-/// `handle` itself, so wrapping it in a second, redundant lookup would just risk the two
-/// disagreeing if the element is removed between them. `js`, when given, runs against the
-/// element first (used by `fill` to set the value before dispatching).
-fn dispatch_js(handle: &str, event: &str, event_init_js: &str, js: &str) -> String {
-    format!(
-        "__mini.withElement({handle}, el => {{\n  {js};\n  el.dispatchEvent(new {event_cls}({event}, {event_init_js}));\n}});",
-        handle = json_str(handle),
-        event_cls = event_class(event),
-        event = json_str(event),
-    )
-}
-
-/// The events are dispatched, not trusted: Servo fires trusted ones only from its own select
-/// popup, which the embedder would have to open and answer.
-const SELECT_OPTION_JS: &str = r#"function (wanted) {
-  if (this.tagName !== 'SELECT') throw new Error('Element is not a <select> element');
-  if (this.matches(':disabled')) throw new Error('Element is not enabled');
-  let remaining = wanted;
-  const picked = [];
-  for (const option of this.options) {
-    const matches = w => w === option.value || w === option.label;
-    if (!remaining.some(matches)) continue;
-    if (option.matches(':disabled')) throw new Error('Option being selected is not enabled');
-    picked.push(option);
-    remaining = this.multiple ? remaining.filter(w => !matches(w)) : [];
-    if (!remaining.length) break;
-  }
-  if (remaining.length) throw new Error(`Options not found: ${remaining.join(', ')}`);
-  this.selectedIndex = -1;
-  for (const option of picked) option.selected = true;
-  this.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
-  this.dispatchEvent(new Event('change', {bubbles: true}));
-  return picked.map(option => option.value);
-}"#;
-
-const DEFAULT_EVENT_INIT_JS: &str = "{bubbles: true, cancelable: true}";
 
 type Opening = oneshot::Receiver<Result<runtime::Handle, EvalError>>;
 
@@ -377,19 +316,20 @@ impl Element {
         find_all(&self.view, Some(&self.handle), selector, text).await
     }
 
-    /// Dispatch a DOM event and wait for the page to settle. `event_init` defaults to
-    /// `{bubbles: true, cancelable: true}` when `None`.
+    /// Dispatch a DOM event and wait for the page to settle. The event is of the class its type
+    /// calls for, such as `KeyboardEvent` for `keydown`, so `event_init` reaches the fields of
+    /// that class; it defaults to `{bubbles: true, cancelable: true}` when `None`.
     pub async fn trigger(
         &self,
         event: &str,
         event_init: Option<&serde_json::Value>,
     ) -> Result<(), EvalError> {
-        let event_init_js = match event_init {
+        let init = match event_init {
             Some(init) => init.to_string(),
-            None => DEFAULT_EVENT_INIT_JS.to_string(),
+            None => r#"{"bubbles": true, "cancelable": true}"#.into(),
         };
-        let js = dispatch_js(&self.handle, event, &event_init_js, "");
-        eval(&self.view, js, Wait::Settle).await?;
+        let event = event.into();
+        self.act(runtime::Action::Trigger { event, init }).await?;
         slowmo().await
     }
 
@@ -418,38 +358,28 @@ impl Element {
     }
 
     /// Select the options of this `<select>` whose value or label is in `values`, replacing the
-    /// selection, then dispatch `input` and `change` and wait for the page to settle. Returns
-    /// the selected values.
+    /// selection, and wait for the page to settle. Returns the selected values. Its `input` and
+    /// `change` are not trusted: Servo fires trusted ones only from its own select popup.
     pub async fn select_option(&self, values: &[String]) -> Result<Vec<String>, EvalError> {
-        let js = format!(
-            "({SELECT_OPTION_JS}).call(this, {})",
-            serde_json::json!(values)
-        );
-        let selected =
-            decode(eval(&self.view, element_js(&self.handle, &js), Wait::Settle).await?)?;
+        let selected = self
+            .act(runtime::Action::SelectOptions(values.into()))
+            .await?;
         slowmo().await?;
         Ok(selected)
     }
 
-    async fn act(&self, action: runtime::Action) -> Result<(), EvalError> {
+    async fn act(&self, action: runtime::Action) -> Result<Vec<String>, EvalError> {
         self.view
             .send_act(self.handle.clone(), action)
             .await
-            .unwrap_or_else(|_| Err(closed()))?;
-        Ok(())
+            .unwrap_or_else(|_| Err(closed()))
     }
 
     /// Submit this `<form>` element and wait for it to settle -- native navigation if
     /// unintercepted, or just a settle-wait if a script (e.g. htmx) intercepts the submit.
-    /// Callable on any `Element` here: `__mini.submit` itself rejects a non-`<form>` handle, so
-    /// there's no need for this core to split out its own `FormElement` to enforce that.
+    /// Fails on an element that is not a `<form>`.
     pub async fn request_submit(&self) -> Result<(), EvalError> {
-        eval(
-            &self.view,
-            format!("__mini.submit({})", json_str(&self.handle)),
-            Wait::Settle,
-        )
-        .await?;
+        self.act(runtime::Action::RequestSubmit).await?;
         slowmo().await
     }
 }
@@ -625,6 +555,30 @@ mod tests {
             text.property("value").await.unwrap(),
             JSValue::String("abc".into())
         );
+    }
+
+    #[tokio::test]
+    async fn select_option_trigger_and_request_submit_send_no_javascript_but_settle_probes() {
+        let page = empty_page().await;
+        page.eval(
+            r#"document.body.innerHTML = '<select><option>a</option><option>b</option></select>' +
+                 '<form onsubmit="event.preventDefault(); this.dataset.asked = 1"></form>';"#
+                .into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
+        let select = page.find("select", None).await.unwrap().unwrap();
+        let form = page.find("form", None).await.unwrap().unwrap();
+        let sent = scripts_sent();
+
+        assert_eq!(select.select_option(&["b".into()]).await.unwrap(), ["b"]);
+        select.trigger("change", None).await.unwrap();
+        form.request_submit().await.unwrap();
+
+        assert_eq!(scripts_sent(), sent);
+        assert!(PROBES.load(Ordering::Relaxed) > 0);
+        assert_eq!(form.attr("data-asked").await.unwrap().as_deref(), Some("1"));
     }
 
     #[tokio::test]

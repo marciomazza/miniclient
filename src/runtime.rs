@@ -18,7 +18,7 @@ use servo::{
     ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
     JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MiniScriptCommand, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext,
-    Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType, UrlRequest,
+    Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType, Thrown, UrlRequest,
     UserContentManager, UserScript, WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad,
     WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
@@ -126,7 +126,7 @@ enum Command {
         view: ViewId,
         element: String,
         action: Action,
-        reply: oneshot::Sender<EvalOutcome>,
+        reply: oneshot::Sender<Result<Vec<String>, EvalError>>,
     },
     RegisterRustFunction {
         view: ViewId,
@@ -156,7 +156,7 @@ enum Command {
     },
 }
 
-/// What a user does to an element, delivered as trusted input events.
+/// What a page method does to an element.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     /// Move the mouse to the element's center, then press and release the primary button.
@@ -168,6 +168,13 @@ pub(crate) enum Action {
     /// Focus the element, then press and release a key for each character of the text. An
     /// `<input>` not focused yet gets the text at its start.
     Type(String),
+    /// Select the options of a `<select>` whose value or label is among these, replacing the
+    /// selection, and dispatch `input` and `change`.
+    SelectOptions(Vec<String>),
+    /// Dispatch the event a script creates from the type and the init, which is JSON.
+    Trigger { event: String, init: String },
+    /// Submit a `<form>` as its `requestSubmit()` does.
+    RequestSubmit,
 }
 
 const DELETE_KEY: &str = "\u{E017}";
@@ -413,6 +420,11 @@ fn refusal(error: ErrorStatus, element: Option<&str>) -> EvalError {
         (ErrorStatus::NoSuchElement | ErrorStatus::StaleElementReference, Some(element)) => {
             not_found(element)
         }
+        // Only `RequestSubmit` refuses its element as an argument.
+        (ErrorStatus::InvalidArgument, Some(element)) => js_error(
+            "Error",
+            format!("requestSubmit() only works on <form> elements (handle {element})"),
+        ),
         (error, _) => EvalError::Other(format!("the page refused: {}", error.error_code())),
     }
 }
@@ -976,8 +988,18 @@ impl View {
     }
 
     /// Delivers `action` to the element with WebDriver id `element`, its input events straight
-    /// to it without hit testing, and waits for the page to settle.
-    async fn act(&self, element: String, action: Action) -> EvalOutcome {
+    /// to it without hit testing, and waits for the page to settle. Answers the values
+    /// `Action::SelectOptions` selected, and nothing for any other action.
+    async fn act(&self, element: String, action: Action) -> Result<Vec<String>, EvalError> {
+        let refused = |message| js_error("Error", message);
+        let thrown = |thrown: Thrown| {
+            EvalError::Js(Box::new(JsError {
+                name: thrown.name,
+                message: thrown.message,
+                stack: None,
+                exception_message: thrown.text,
+            }))
+        };
         match action {
             Action::Click => {
                 let (x, y) = self
@@ -1009,7 +1031,7 @@ impl View {
                         reply,
                     })
                     .await?
-                    .map_err(|message| js_error("Error", message))?;
+                    .map_err(refused)?;
                 self.settle().await?;
                 if typing {
                     // The settle may have taken the element away.
@@ -1046,8 +1068,43 @@ impl View {
                 .await?;
                 self.input(keys(&text), &element).await?;
             }
+            Action::SelectOptions(values) => {
+                let selected = self
+                    .element_command(&element, |element, reply| {
+                        MiniScriptCommand::SelectOptions {
+                            element,
+                            values: values.clone(),
+                            reply,
+                        }
+                    })
+                    .await?
+                    .map_err(refused)?;
+                self.settle().await?;
+                return Ok(selected);
+            }
+            Action::Trigger { event, init } => {
+                self.element_command(&element, |element, reply| {
+                    MiniScriptCommand::DispatchEvent {
+                        element,
+                        event: event.clone(),
+                        init: init.clone(),
+                        reply,
+                    }
+                })
+                .await?
+                .map_err(thrown)?;
+                self.settle().await?;
+            }
+            Action::RequestSubmit => {
+                self.element_command(&element, |element, reply| {
+                    MiniScriptCommand::RequestSubmit { element, reply }
+                })
+                .await?
+                .map_err(thrown)?;
+                self.settle().await?;
+            }
         }
-        Ok(None)
+        Ok(Vec::new())
     }
 
     /// Sends `events` to the element with WebDriver id `target` and waits for the page to settle.
@@ -1496,12 +1553,12 @@ impl Handle {
     }
 
     /// Delivers `action` to the element with WebDriver id `element`, and waits for the page to
-    /// settle.
+    /// settle. Answers the values `Action::SelectOptions` selected, and nothing for any other.
     pub(crate) fn send_act(
         &self,
         element: String,
         action: Action,
-    ) -> oneshot::Receiver<EvalOutcome> {
+    ) -> oneshot::Receiver<Result<Vec<String>, EvalError>> {
         let (reply, rx) = oneshot::channel();
         send(Command::Act {
             view: self.view,
