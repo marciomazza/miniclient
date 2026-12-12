@@ -31,3 +31,10 @@ see, each with its cause.
   keys come from WebDriver's key mapping.
 - **`fill()` does not cover `contenteditable` or follow a `<label>` to its control**, as
   Playwright's does, and it ends with a blur, which Playwright's does not.
+
+## Engine
+
+- **Some web-platform-tests Servo fails pass in Chrome**: fetch and CORS edge cases, URL parsing
+  through `<a>` and events forwarded from `<body>`. Cause: gaps in Servo itself, not in mini.
+- **Settle does not wait for an iframe's requests or timers**, and `find()` does not look
+  inside iframes. Cause: mini asks only the top-level document.

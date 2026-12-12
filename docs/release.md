@@ -1,8 +1,11 @@
 # Build and release
 
 Built by **maturin**, not hatchling: the Python package is `python/miniclient/` (`python-source`),
-and the Rust crate is at the repo root. It links Servo, built from `servo/` (`just servo-setup`
-fetches it).
+and the Rust crate is at the repo root. It links Servo statically, built from the
+`servo/components/servo` path dependency in `Cargo.toml`. The build reads `servo/` from disk,
+and the pushed history holds only the Servo files mini patches: `just servo-setup` fetches the
+rest (see [Development](development.md#servo-checkout)). A fresh git clone, as in CI and the release
+workflow, must also fetch `servo.rev` into `servo/` before building; neither workflow does yet.
 
 The version lives **only** in `Cargo.toml` — maturin has no VCS hook, so it is not derived from
 the tag. Between releases it carries a `-dev` suffix (`0.1.4-dev`), which cargo reads as a SemVer
@@ -19,8 +22,10 @@ To release `0.1.4`:
 1. `Cargo.toml`: `0.1.4` → `0.1.5-dev`, then `cargo update -p miniclient` again
 
 CI builds wheels for Linux x86_64, Linux aarch64 and macOS arm64 only — every extra platform costs
-~34 MB of PyPI's 10 GB project quota per release. It refuses to publish unless the tag matches
-`Cargo.toml`. Never add `--locked` to the release build.
+a wheel of PyPI's 10 GB project quota per release: about 44 MB for macOS arm64 (its library is
+131 MB uncompressed). The release workflow fails a wheel over PyPI's 100 MB file limit, or under
+5 MB (Servo not linked). It refuses to publish unless the tag matches `Cargo.toml`. Never add
+`--locked` to the release build.
 
 ## Licence notices
 

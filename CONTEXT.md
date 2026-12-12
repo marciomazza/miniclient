@@ -1,36 +1,33 @@
 # mini
 
-A library that drives one simulated browser window per `Page`, headless by default, running real
-JS/DOM (Servo) without a real browser, for integration testing. htmx is one workload validated
-inside that environment, not a project dependency.
+A library that embeds the Servo browser engine in-process, headless by default, specifically
+adapted for integration testing. htmx is one workload validated on it, not a project dependency.
 
 ## Language
 
 **Page**:
 The user-facing handle to one browser window/document/frame — no tabs, mirrors
-Playwright's `Browser.newPage()`.
+Playwright's `Browser.newPage()`. Underneath, one Servo `WebView`.
 Always created from a `Browser`.
 
 **Browser**:
 The owner of several `Page`s that share a transport and resource mounts, and the one that keeps
-a blank runtime booted ahead of time. Not a window itself: it never navigates or evaluates.
-Has no `close()`: it lives until it is dropped.
+a blank `WebView` booted ahead of time for the next `Page`. Not a window itself: it never
+navigates or evaluates. Closing it closes every `Page` it opened.
 
 **Element**:
-A reference to a single DOM node of the `Page` that produced it.
+A reference to a single DOM node of the `Page` that produced it. Form methods such as
+`request_submit()` live on it too, and raise on the wrong kind of node.
 _Avoid_: node, handle (a handle is the internal id an `Element` carries, not the object
-itself).
-
-**FormElement**:
-An `Element` that is specifically a `<form>`, adding `requestSubmit()`. Kept as its own
-type rather than folded into `Element`.
+itself), FormElement (there is no such type).
 
 **eval**:
 Runs arbitrary JavaScript in the page and returns its result, automatically awaiting a
 returned Promise. The caller never chooses between a sync and an async variant of eval.
 
 **settle**:
-The point where the page's real event loop has gone idle — not merely that a returned
-Promise resolved, since a handler can fire further work (e.g. a fetch) that outlives its
-own promise chain. Ergonomic methods that interact with the page wait for settle, not
-just for their own promise.
+The point where the page has no load pending, no fetch or XHR in flight (body read included)
+and no timer of up to 1 s pending, and the tasks the action already queued have run. Longer
+timers and intervals count as background work and are not waited for. Ergonomic methods that
+interact with the page wait for settle, not just for their own promise, since a handler can
+fire further work (e.g. a fetch) that outlives its own promise chain.

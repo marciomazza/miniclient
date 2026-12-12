@@ -89,9 +89,8 @@ def _pump_windows(loop: asyncio.AbstractEventLoop) -> None:
 # checks for that and raises up front instead of letting the violation surface later as a
 # cryptic RuntimeError. Async callers should use AsyncBrowser instead.
 #
-# The native Page/Element have no thread affinity: each owns a dedicated OS thread
-# internally and every call crosses to it over a channel, so this has nothing to do
-# with which thread drives the loop above.
+# The native Page/Element have no thread affinity: every call crosses over a channel to the
+# one thread Servo runs on, so this has nothing to do with which thread drives the loop above.
 
 
 class Element:
@@ -194,7 +193,7 @@ class Element:
         """Submit this `<form>` element and wait for it to settle.
 
         If a script (e.g. htmx) intercepts the submit, waits for the page to settle.
-        Otherwise, performs the form's native GET/POST navigation and reloads the page.
+        Otherwise, waits for the document Servo's own form submission navigates to.
         """
         self._loop.run_until_complete(self._element.request_submit())
 

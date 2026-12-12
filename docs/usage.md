@@ -33,12 +33,16 @@ on exit.
   without an HTTP server (see below).
 - `mounts` — a `dict[str, Path]` mapping a URL prefix to a local directory, so `<script>` tags can
   load local files (e.g. htmx itself or a bundle) without going through an HTTP request.
-- `preboot` — `True` by default. `False` skips the background boot: each page is created when
-  opened, which is slower but holds one page less in memory.
+- `preboot` — `True` by default: the `Browser` keeps a blank `WebView` booted for the next
+  `new_page()`. `False` boots each page's `WebView` when it opens, which is slower but saves the
+  memory of that spare `WebView`.
 
 The `Browser` boots the next page in the background, so opening a page per test is nearly free.
-Pages have their own DOM, but share the `Browser`'s httpx client and one cookie jar. `close()` the
-`Browser` (or use it as a context manager) to close every page it opened and its httpx client. With pytest:
+Pages have their own DOM and `sessionStorage`, but share the `Browser`'s httpx client. Every page
+in the process also shares one cookie jar, `localStorage` and HTTP cache, emptied by each new
+page: run one test at a time per process (see
+[Known limitations](architecture.md#known-limitations)). `close()` the `Browser` (or use it as a
+context manager) to close every page it opened and its httpx client. With pytest:
 
 ```python
 @pytest.fixture(scope="session")
@@ -224,8 +228,9 @@ page.find("button").click()
 page.find("div").trigger("my-event")  # any DOM event, e.g. for hx-trigger="my-event"
 ```
 
-Both wait for the page to settle (any pending timers/fetches, e.g. from an htmx request, a
-plain `fetch()`, or another framework's async work).
+Both wait for the page to settle: no load pending, no `fetch()` or XHR in flight (e.g. from an
+htmx request or another framework's async work) and no timer of up to 1 s pending. Longer timers
+and intervals are not waited for.
 
 ## Submitting forms
 
@@ -237,7 +242,8 @@ form.request_submit()
 ```
 
 If a script (e.g. htmx via `hx-post`, `hx-get`, ...) intercepts the submit, this waits for the
-page to settle. If not, it performs the form's native GET/POST navigation and reloads the page.
+page to settle. If not, Servo submits the form as a browser does, and this waits for the
+document the submission navigates to.
 Clicking a `<button type="submit">` or `<input type="submit">` inside the form works the same
 way, through `.click()`.
 

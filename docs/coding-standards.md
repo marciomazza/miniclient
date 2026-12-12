@@ -32,18 +32,18 @@ previous code.
 
 ## Avoid escaped quotes
 
-Whatever the language (python, rust or javascript), prefer a quoting style that avoids escaped quotes over one that
-needs them. In Python, this means triple-quoted strings for embedded code (JS, SQL, shell,
-etc.) instead of escaping:
+Whatever the language (python, rust or javascript), prefer a quoting style that avoids escaped
+quotes over one that needs them: triple-quoted strings in Python and raw strings in Rust for
+embedded code (JS, SQL, shell, etc.):
 
-```python
-runtime.eval(f"""\
-  const html = "<div><p id='x'></p></div>"
-""")
+```rust
+const FILL_JS: &str = r#"function (value) {
+    const html = "<div><p id='x'></p></div>";
+}"#;
 ```
 
 ## Writing JS eval strings
 
-DOM interaction is done by evaluating JavaScript inside the runtime via `runtime.eval()`.
-Name the Python variable holding a JS code string `js`, or with a `_js` suffix (e.g.
-`click_js`).
+DOM interaction is done by evaluating JavaScript in the page (see "DOM interaction" in
+`AGENTS.md`). Name a variable or constant holding a JS code string `js`, or with a `_js` suffix
+(e.g. `blur_js`, `FILL_JS`).

@@ -8,12 +8,18 @@ linting, and running the test suite.
 
 ## Project setup
 
-Install dependencies and vendor htmx:
+Building Servo needs its system dependencies (a C/C++ toolchain, clang, Python and the like).
+Install them once per machine as [Servo's README](https://github.com/servo/servo#build-setup)
+says: on macOS, Xcode and Homebrew first, then `./mach bootstrap` from `servo/` once
+`just servo-setup` has fetched it.
+
+Then fetch Servo, vendor htmx and build:
 
 ```bash
 uv sync
 just servo-setup                 # fetches the rest of Servo into servo/, required to build
 ./scripts/setup-vendor-htmx.sh   # clones htmx into vendor/htmx and fetches chai, for the tests
+just develop                     # builds the native extension into the venv
 ```
 
 ## Servo checkout
@@ -85,11 +91,24 @@ prek -a
 
 ## Testing
 
-The test suite includes some [hypothesis](https://hypothesis.readthedocs.io/) property-based tests
-that crosscheck the behavior of this client against a real browser in many different scenarios.
-This part of the tests can be rather slow so it's disabled by default.
+Most tests are in Rust (`tests/integration/`, plus unit tests in `src/`), including htmx's own
+suite. Run them with [cargo-nextest](https://nexte.st):
 
-To run all tests but the crosscheck:
+```bash
+cargo nextest run                 # or: just test-rust
+cargo nextest run browser_input   # only the tests whose path matches
+```
+
+The Python tests cover the Python layer: the sync and async facades, the httpx transports and
+the crosscheck. They run against the extension built into the venv, so rebuild it after a Rust
+change (`just develop`). `just test-py` does both, and `just test` runs the Rust and Python
+suites.
+
+The Python suite includes [hypothesis](https://hypothesis.readthedocs.io/) property-based tests
+that crosscheck mini against a real browser (Chromium via Playwright; install it with
+`uv run playwright install chromium`). They are slow, so they are off by default.
+
+To run all Python tests but the crosscheck:
 
 ```bash
 pytest
@@ -98,16 +117,17 @@ pytest
 To run only the hypothesis crosscheck tests:
 
 ```bash
-pytest -m "cross"
+pytest -m "cross or hypo" tests/crosscheck
 ```
 
-To run the full suite, including the crosscheck tests:
+To run the full Python suite, including the crosscheck tests:
 
 ```bash
 pytest -m ""
 ```
 
-Tests can run in parallel by adding the `pytest` option `-n auto`.
+Tests can run in parallel by adding the `pytest` option `-n auto`: each worker is a process with
+a Servo of its own.
 
 ### WPT conformance
 

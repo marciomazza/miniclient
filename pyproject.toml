@@ -1,6 +1,6 @@
 [project]
 name = "miniclient"
-description = "A minimal python http client that runs real JS/DOM, without a browser"
+description = "A Python test client that embeds the Servo browser engine"
 readme = "README.md"
 requires-python = ">=3.15"
 license = "MIT"
