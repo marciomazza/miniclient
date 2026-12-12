@@ -47,6 +47,8 @@ jobs:
           before-script-linux: |
             sed '/^#/d; /gst\|libges/d' servo/python/servo/platform/linux_packages/dnf/dnf_base.txt \
               | xargs dnf install -y -q --setopt=strict=0
+            # Stylo's build script needs Python 3.8 or later; AlmaLinux 8's python3 is 3.6.
+            ln -sf /opt/python/cp312-cp312/bin/python3 /usr/local/bin/python3
       - name: Wheel must carry Servo and fit PyPI's 100MB limit
         shell: bash
         run: |
