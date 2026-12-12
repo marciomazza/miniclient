@@ -231,22 +231,28 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
     local.block_on(&tokio, async move {
         ENGINE.with(|cell| *cell.borrow_mut() = Some(build_engine(Waker(notify.clone()))));
         let engine = engine();
+        let mut tasks = tokio::task::JoinSet::new();
         let shutdown = loop {
             engine.servo.spin_event_loop();
             tokio::select! {
                 command = rx.recv() => match command {
                     Some(Command::Shutdown { reply }) => break Some(reply),
                     Some(command) => {
-                        tokio::task::spawn_local(handle(command));
+                        tasks.spawn_local(handle(command));
                     }
                     None => break None,
                 },
+                Some(_) = tasks.join_next() => {}
                 () = notify.notified() => {}
                 // Polled evals and settles make progress on their own timers.
                 () = tokio::time::sleep(Duration::from_millis(5)) => {}
             }
             tokio::task::yield_now().await;
         };
+        // A command still in flight, such as a prebooted page opening, holds the engine or a
+        // page, and with them `Servo`: replying before it is gone lets the process exit while
+        // Servo's threads still run.
+        tasks.shutdown().await;
         // Dropping the last `Servo` handle shuts it down, waiting for its threads.
         engine.views.borrow_mut().clear();
         drop(engine);
