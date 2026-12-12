@@ -19,6 +19,9 @@ especially well.
 uv add miniclient
 ```
 
+On Linux, Servo loads the system's EGL library at run time. A bare image (a slim container, a
+CI runner) may not have it: `apt-get install libegl1 libegl-mesa0`.
+
 ## Example
 
 The snippet below opens a page, submits a search form, clicks a "load more" button and reads
