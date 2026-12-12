@@ -15,7 +15,6 @@ htmlcov
 zz
 .jj
 vendor
-graphify-out*
 site
 
 # Rust
