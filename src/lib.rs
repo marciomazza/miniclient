@@ -184,7 +184,7 @@ impl Page {
     }
 
     async fn __aexit__(&self, _exc: Py<PyAny>, _value: Py<PyAny>, _tb: Py<PyAny>) {
-        self.0.close();
+        Python::attach(|py| self.close(py));
     }
 
     /// Evaluate `source` as a classic top-level script and await its result, a promise
