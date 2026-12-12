@@ -76,6 +76,9 @@ pub struct InputEventAndId {
     /// The [`crate::JSValue::Element`] id of the element a pointer event goes to, bypassing hit
     /// testing; set by `WebView::notify_input_event_on_element`.
     pub target: Option<String>,
+    /// Handled at once, not at the next rendering opportunity, for an embedder that waits on
+    /// each event; set by `WebView::notify_input_event_on_element`.
+    pub immediate: bool,
 }
 
 impl From<InputEvent> for InputEventAndId {
@@ -84,6 +87,7 @@ impl From<InputEvent> for InputEventAndId {
             event,
             id: InputEventId::new(),
             target: None,
+            immediate: false,
         }
     }
 }

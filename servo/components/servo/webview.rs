@@ -668,14 +668,17 @@ impl WebView {
 
     /// Like [`Self::notify_input_event`], but a pointer event goes to the element whose
     /// [`JSValue::Element`] id is `element`, in the top-level document, even when covered or
-    /// boxless; its point only sets the event's coordinates.
+    /// boxless; its point only sets the event's coordinates. An `immediate` event is handled
+    /// at once, without waiting for the next rendering opportunity.
     pub fn notify_input_event_on_element(
         &self,
         event: InputEvent,
         element: String,
+        immediate: bool,
     ) -> InputEventId {
         let mut event: InputEventAndId = event.into();
         event.target = Some(element);
+        event.immediate = immediate;
         let event_id = event.id;
         self.servo()
             .constellation_proxy()

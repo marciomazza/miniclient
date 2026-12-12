@@ -3960,7 +3960,11 @@ impl ScriptThread {
                 ));
             return;
         };
+        let immediate = event.event.immediate;
         document.event_handler().note_pending_input_event(event);
+        if immediate {
+            self.set_needs_rendering_update();
+        }
     }
 
     /// See the docs for [`ScriptThreadMessage::SetAccessibilityActive`].

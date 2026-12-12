@@ -508,6 +508,7 @@ impl WebViewRenderer {
             event: InputEvent::Touch(event),
             id,
             target: None,
+            immediate: false,
         };
 
         let result = self.dispatch_input_event_with_hit_testing(render_api, input_event_and_id);
