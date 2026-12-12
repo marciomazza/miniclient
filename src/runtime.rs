@@ -26,6 +26,7 @@ use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::BrowsingContextId;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
+use webdriver::error::ErrorStatus;
 
 use crate::headed::{self, PageWindow};
 use crate::ops::{self, FetchRequest};
@@ -388,9 +389,23 @@ fn js_error(name: &str, message: String) -> EvalError {
     }))
 }
 
+pub(crate) fn not_found_message(element: &str) -> String {
+    format!("Element not found (handle {element})")
+}
+
 /// What a method of an element no longer in the page's document fails with.
 pub(crate) fn not_found(element: &str) -> EvalError {
-    js_error("Error", format!("Element not found (handle {element})"))
+    js_error("Error", not_found_message(element))
+}
+
+/// What a script command's refusal means to who called a method of `element`, or of the page.
+fn refusal(error: ErrorStatus, element: Option<&str>) -> EvalError {
+    match (error, element) {
+        (ErrorStatus::NoSuchElement | ErrorStatus::StaleElementReference, Some(element)) => {
+            not_found(element)
+        }
+        (error, _) => EvalError::Other(format!("the page refused: {}", error.error_code())),
+    }
 }
 
 /// What `querySelectorAll` throws for a selector that does not parse, with `message` as its own.
@@ -792,75 +807,78 @@ impl View {
     }
 
     /// Sends the page's script thread the WebDriver command `command` builds around its reply
-    /// channel, and waits for the answer.
+    /// channel, and waits for the answer. A document a navigation is replacing has none to
+    /// give, so that waits for the new one.
     async fn script_command<T>(
         &self,
-        command: impl FnOnce(GenericSender<T>) -> WebDriverScriptCommand,
-    ) -> Result<T, EvalError>
+        command: impl Fn(GenericSender<Result<T, ErrorStatus>>) -> WebDriverScriptCommand,
+    ) -> Result<Result<T, ErrorStatus>, EvalError>
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static,
     {
-        let (sender, receiver) = generic_channel::channel().ok_or_else(closed)?;
-        engine()
-            .servo
-            .execute_webdriver_command(WebDriverCommandMsg::ScriptCommand(
-                BrowsingContextId::from(self.webview.id()),
-                command(sender),
-            ));
-        let (tx, rx) = oneshot::channel();
-        // A thread of its own receives the answer. This one serves the requests the page may be
-        // blocked on, and Servo panics answering a receiver dropped early, as by a timeout here.
-        std::thread::spawn(move || {
-            tx.send(receiver.recv().ok()).ok();
-        });
-        match tokio::time::timeout(TIMEOUT, rx).await {
-            Ok(Ok(Some(answer))) => Ok(answer),
-            // Servo drops the command of a page that is gone.
-            Ok(_) => Err(closed()),
-            Err(_) => Err(EvalError::Other("the page did not answer".into())),
-        }
+        let answer = async {
+            loop {
+                let (sender, receiver) = generic_channel::channel().ok_or_else(closed)?;
+                engine()
+                    .servo
+                    .execute_webdriver_command(WebDriverCommandMsg::ScriptCommand(
+                        BrowsingContextId::from(self.webview.id()),
+                        command(sender),
+                    ));
+                let (tx, rx) = oneshot::channel();
+                // A thread of its own receives the answer. This one serves the requests the
+                // page may be blocked on, and Servo panics answering a receiver dropped early,
+                // as by a timeout here.
+                std::thread::spawn(move || {
+                    tx.send(receiver.recv().ok()).ok();
+                });
+                match rx.await {
+                    Ok(Some(Err(ErrorStatus::NoSuchWindow))) | Ok(None) | Err(_) => {}
+                    Ok(Some(answer)) => return Ok(answer),
+                }
+                // Servo also drops the command of a page that is gone.
+                if *self.delegate.closed.borrow() {
+                    return Err(closed());
+                }
+                self.settle_loads().await?;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(TIMEOUT, answer)
+            .await
+            .unwrap_or_else(|_| Err(EvalError::Other("the page did not answer".into())))
     }
 
     /// The WebDriver ids of the elements matching `selector`, in document order: the
     /// descendants of the element `root`, or without one the whole document's.
     async fn find(&self, root: Option<String>, selector: String) -> Result<Vec<String>, EvalError> {
-        let invalid = format!("'{selector}' is an invalid selector");
-        let found = match root.clone() {
-            Some(root) => {
-                self.script_command(|reply| {
-                    WebDriverScriptCommand::FindElementElementsCSSSelector(selector, root, reply)
-                })
-                .await?
-            }
-            None => {
-                self.script_command(|reply| {
-                    WebDriverScriptCommand::FindElementsCSSSelector(selector, reply)
-                })
-                .await?
-            }
-        };
-        found.or_else(|error| match (error.error_code(), root) {
+        let found = self
+            .script_command(|reply| match root.clone() {
+                Some(root) => WebDriverScriptCommand::FindElementElementsCSSSelector(
+                    selector.clone(),
+                    root,
+                    reply,
+                ),
+                None => WebDriverScriptCommand::FindElementsCSSSelector(selector.clone(), reply),
+            })
+            .await?;
+        found.or_else(|error| match (error, root) {
             // WebDriver refuses a document with no root element, where nothing can match.
-            ("no such element", None) => Ok(Vec::new()),
-            ("no such element" | "stale element reference", Some(root)) => Err(not_found(&root)),
-            ("invalid selector", _) => Err(syntax_error(invalid)),
-            (code, _) => Err(EvalError::Other(format!(
-                "the page refused to search: {code}"
-            ))),
+            (ErrorStatus::NoSuchElement, None) => Ok(Vec::new()),
+            (ErrorStatus::InvalidSelector, _) => {
+                Err(syntax_error(format!("'{selector}' is an invalid selector")))
+            }
+            (error, root) => Err(refusal(error, root.as_deref())),
         })
     }
 
     /// What the JS property `name` of the element with WebDriver id `element` holds.
     async fn property(&self, element: String, name: &'static str) -> Result<JSValue, EvalError> {
-        let value = self
-            .script_command(|reply| {
-                WebDriverScriptCommand::GetElementProperty(element.clone(), name.into(), reply)
-            })
-            .await?;
-        value.map_err(|error| match error.error_code() {
-            "no such element" | "stale element reference" => not_found(&element),
-            code => EvalError::Other(format!("the page refused to read {name}: {code}")),
+        self.script_command(|reply| {
+            WebDriverScriptCommand::GetElementProperty(element.clone(), name.into(), reply)
         })
+        .await?
+        .map_err(|error| refusal(error, Some(&element)))
     }
 
     /// Delivers `action` to the element with WebDriver id `element`, straight to it without hit

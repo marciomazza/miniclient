@@ -31,7 +31,8 @@ fn json_str(s: &str) -> String {
 /// assignment throws instead of silently creating a global.
 fn element_js(handle: &str, code: &str) -> String {
     format!(
-        "(function () {{\n  'use strict';\n  if (!this) throw new Error('Element not found (handle {handle})');\n  return eval({});\n}}).call(window.webdriverElement({}));",
+        "(function () {{\n  'use strict';\n  if (!this) throw new Error({});\n  return eval({});\n}}).call(window.webdriverElement({}));",
+        json_str(&runtime::not_found_message(handle)),
         json_str(code.trim()),
         json_str(handle)
     )
