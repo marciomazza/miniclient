@@ -1,17 +1,76 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import logging
+from collections.abc import Awaitable, Callable, MutableMapping
 from http.cookiejar import DefaultCookiePolicy
+from typing import Any
 
 import httpx2 as httpx
 
+_Message = MutableMapping[str, Any]
+_Receive = Callable[[], Awaitable[_Message]]
+_Send = Callable[[_Message], Awaitable[None]]
+_ASGIApp = Callable[[_Message, _Receive, _Send], Awaitable[None]]
+
+_logger = logging.getLogger(__name__)
+# The loop holds tasks only weakly: an app left running after its client did would otherwise
+# be collected mid-run.
+_orphaned_apps: set[asyncio.Task] = set()
+
 
 def new_client(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+    if isinstance(transport, httpx.ASGITransport):
+        transport = copy.copy(transport)
+        transport.app = _disconnect_on_cancel(transport.app)
     # One wire hop per call: redirects, cookies and credentials are the page's (Servo's)
     # job. httpx's own jar would otherwise overwrite the Cookie header the page decided on.
     client = httpx.AsyncClient(transport=transport)
     client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     return client
+
+
+def _reap_orphaned_app(task: asyncio.Task) -> None:
+    _orphaned_apps.discard(task)
+    if not task.cancelled() and (exc := task.exception()):
+        _logger.error("Exception in ASGI application after the client left", exc_info=exc)
+
+
+def _disconnect_on_cancel(app: _ASGIApp) -> _ASGIApp:
+    # A cancelled request is a client that left. A real server (uvicorn) never cancels the app
+    # for it: receive() answers http.disconnect, even over unread body, and whatever the app
+    # answers is dropped. Shielding the app keeps a cancel from being injected into it.
+    async def shielded_app(scope: _Message, receive: _Receive, send: _Send) -> None:
+        closed = asyncio.Event()
+
+        async def receive_until_closed() -> _Message:
+            if not closed.is_set():
+                received = asyncio.ensure_future(receive())
+                closing = asyncio.ensure_future(closed.wait())
+                try:
+                    await asyncio.wait({received, closing}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    received.cancel()
+                    closing.cancel()
+                if not closed.is_set():
+                    return received.result()
+            return {"type": "http.disconnect"}
+
+        async def send_until_closed(message: _Message) -> None:
+            if not closed.is_set():
+                await send(message)
+
+        task = asyncio.ensure_future(app(scope, receive_until_closed, send_until_closed))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            closed.set()
+            _orphaned_apps.add(task)
+            task.add_done_callback(_reap_orphaned_app)
+            raise
+
+    return shielded_app
 
 
 def _clean_response_headers(r: httpx.Response) -> list[tuple[str, str]]:
