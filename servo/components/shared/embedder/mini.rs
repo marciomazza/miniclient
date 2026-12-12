@@ -10,6 +10,15 @@ use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::GenericSender;
 pub use webdriver::error::ErrorStatus;
 
+/// A value a script threw: the `name` and `message` it has as strings, and what `String(value)`
+/// answers.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Thrown {
+    pub name: Option<String>,
+    pub message: Option<String>,
+    pub text: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub enum MiniScriptCommand {
     /// What `getAttribute(name)` answers on `element`.
@@ -48,5 +57,27 @@ pub enum MiniScriptCommand {
     Blur {
         element: String,
         reply: GenericSender<Result<(), ErrorStatus>>,
+    },
+    /// Selects the options of the `<select>` `element` whose value or label is in `values`,
+    /// replacing the selection, with the `input` and `change` events a script would dispatch.
+    /// Answers the values selected, or why none could be.
+    SelectOptions {
+        element: String,
+        values: Vec<String>,
+        reply: GenericSender<Result<Result<Vec<String>, String>, ErrorStatus>>,
+    },
+    /// Dispatches at `element` the event a script creates with `new Class(event, init)`, of the
+    /// class the event's type calls for, with `init` as JSON. Answers what that throws.
+    DispatchEvent {
+        element: String,
+        event: String,
+        init: String,
+        reply: GenericSender<Result<Result<(), Thrown>, ErrorStatus>>,
+    },
+    /// What `requestSubmit()` does on `element`, an invalid argument unless a `<form>`. Answers
+    /// what it throws.
+    RequestSubmit {
+        element: String,
+        reply: GenericSender<Result<Result<(), Thrown>, ErrorStatus>>,
     },
 }

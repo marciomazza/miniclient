@@ -2,10 +2,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use embedder_traits::MiniScriptCommand;
+use std::ffi::CStr;
+
+use embedder_traits::{MiniScriptCommand, Thrown};
 use html5ever::local_name;
 use js::context::JSContext;
+use js::conversions::{ConversionResult, FromJSValConvertible};
+use js::jsval::UndefinedValue;
+use js::rust::HandleValue;
+use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException, JS_ParseJSON};
 use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
+use script_bindings::js::JS_GetProperty;
 use servo_base::id::PipelineId;
 use servo_config::pref;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -14,28 +21,54 @@ use webdriver::error::ErrorStatus;
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
+use crate::dom::bindings::codegen::Bindings::EventBinding::{EventInit, EventMethods};
 use crate::dom::bindings::codegen::Bindings::EventTargetBinding::EventTargetMethods;
+use crate::dom::bindings::codegen::Bindings::FocusEventBinding::{
+    FocusEventInit, FocusEventMethods,
+};
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLFormElementBinding::HTMLFormElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLInputElementBinding::HTMLInputElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
+use crate::dom::bindings::codegen::Bindings::HTMLSelectElementBinding::HTMLSelectElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLTextAreaElementBinding::HTMLTextAreaElementMethods;
+use crate::dom::bindings::codegen::Bindings::InputEventBinding::{
+    InputEventInit, InputEventMethods,
+};
+use crate::dom::bindings::codegen::Bindings::KeyboardEventBinding::{
+    KeyboardEventInit, KeyboardEventMethods,
+};
 use crate::dom::bindings::codegen::Bindings::MathMLElementBinding::MathMLElementMethods;
+use crate::dom::bindings::codegen::Bindings::MouseEventBinding::{
+    MouseEventInit, MouseEventMethods,
+};
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::SVGElementBinding::SVGElementMethods;
+use crate::dom::bindings::codegen::Bindings::SubmitEventBinding::{
+    SubmitEventInit, SubmitEventMethods,
+};
+use crate::dom::bindings::error::{Error, Fallible, throw_dom_exception};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{DOMString, USVString};
+use crate::dom::bindings::trace::RootedTraceableBox;
 use crate::dom::element::Element;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
+use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::{Node, NodeTraits};
-use crate::dom::types::{MathMLElement, SVGElement};
+use crate::dom::types::{
+    FocusEvent, HTMLFormElement, HTMLSelectElement, InputEvent, KeyboardEvent, MathMLElement,
+    MouseEvent, SVGElement, SubmitEvent,
+};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::webdriver_handlers::get_known_element;
+use crate::realms::enter_auto_realm;
 
 /// Runs `command` on the document of `pipeline`. The embedder may have stopped waiting for the
 /// answer, so one that reaches nobody is dropped.
@@ -113,6 +146,38 @@ pub(crate) fn handle(
                     // An input with no text selection, like email or number, refuses.
                     let _ = input.SetSelectionRange(0, 0, None);
                 }
+            });
+            let _ = reply.send(done);
+        },
+        MiniScriptCommand::SelectOptions {
+            element,
+            values,
+            reply,
+        } => {
+            let selected = get_known_element(documents, pipeline, element)
+                .map(|element| select_options(cx, &element, values));
+            let _ = reply.send(selected);
+        },
+        MiniScriptCommand::DispatchEvent {
+            element,
+            event,
+            init,
+            reply,
+        } => {
+            let done = get_known_element(documents, pipeline, element)
+                .map(|element| dispatch_event(cx, &element, &event, &init));
+            let _ = reply.send(done);
+        },
+        MiniScriptCommand::RequestSubmit { element, reply } => {
+            let done = get_known_element(documents, pipeline, element).and_then(|form| {
+                let form = form
+                    .downcast::<HTMLFormElement>()
+                    .ok_or(ErrorStatus::InvalidArgument)?;
+                Ok(form.RequestSubmit(cx, None).map_err(|error| {
+                    let window = form.owner_window();
+                    let mut realm = enter_auto_realm(cx, &*window);
+                    thrown(&mut realm.current_realm(), window.upcast(), error)
+                }))
             });
             let _ = reply.send(done);
         },
@@ -275,4 +340,175 @@ fn find_elements_with_text(
         })
         .map(|node| node.unique_id(pipeline))
         .collect())
+}
+
+fn select_options(
+    cx: &mut JSContext,
+    element: &Element,
+    mut remaining: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let Some(select) = element.downcast::<HTMLSelectElement>() else {
+        return Err("Element is not a <select> element".into());
+    };
+    if element.is_actually_disabled() {
+        return Err("Element is not enabled".into());
+    }
+    let multiple = element.has_attribute(&local_name!("multiple"));
+    let mut picked = Vec::new();
+    for option in select.list_of_options(cx.no_gc()) {
+        let (value, label) = (option.Value(), option.Label());
+        let matches = |wanted: &String| value == *wanted || label == *wanted;
+        if !remaining.iter().any(matches) {
+            continue;
+        }
+        if option.upcast::<Element>().is_actually_disabled() {
+            return Err("Option being selected is not enabled".into());
+        }
+        picked.push(DomRoot::from_ref(&**option));
+        // A select that takes one option keeps the first that matches.
+        remaining.retain(|wanted| multiple && !matches(wanted));
+        if remaining.is_empty() {
+            break;
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(format!("Options not found: {}", remaining.join(", ")));
+    }
+    select.SetSelectedIndex(cx, -1);
+    for option in &picked {
+        option.SetSelected(cx, true);
+    }
+    // Not trusted: the engine fires trusted ones only from its own select popup.
+    dispatch(cx, element, Atom::from("input"), true);
+    dispatch(cx, element, Atom::from("change"), false);
+    Ok(picked
+        .iter()
+        .map(|option| String::from(option.Value()))
+        .collect())
+}
+
+/// What `String(value)` answers, or nothing where that throws.
+#[expect(unsafe_code)]
+fn string(cx: &mut JSContext, value: HandleValue) -> Option<String> {
+    let text = match USVString::from_jsval(cx, value, ()) {
+        Ok(ConversionResult::Success(USVString(text))) => Some(text),
+        _ => None,
+    };
+    // SAFETY: Clearing is sound with or without an exception pending.
+    unsafe { JS_ClearPendingException(cx) };
+    text
+}
+
+/// The member `name` of `value`, if a string. A getter that throws leaves nothing pending.
+#[expect(unsafe_code)]
+fn string_member(cx: &mut JSContext, value: HandleValue, name: &CStr) -> Option<String> {
+    if !value.is_object() {
+        return None;
+    }
+    rooted!(&in(cx) let object = value.to_object());
+    rooted!(&in(cx) let mut member = UndefinedValue());
+    let read = JS_GetProperty(cx, object.handle(), name, member.handle_mut());
+    // SAFETY: Clearing is sound with or without an exception pending.
+    unsafe { JS_ClearPendingException(cx) };
+    (read && member.is_string())
+        .then(|| string(cx, member.handle()))
+        .flatten()
+}
+
+/// The exception pending in the realm of `cx`, which this clears.
+#[expect(unsafe_code)]
+fn take_exception(cx: &mut JSContext) -> Thrown {
+    rooted!(&in(cx) let mut exception = UndefinedValue());
+    // SAFETY: `cx` is in the realm the exception was thrown in.
+    let pending = unsafe {
+        let pending = JS_GetPendingException(cx, exception.handle_mut());
+        JS_ClearPendingException(cx);
+        pending
+    };
+    Thrown {
+        name: string_member(cx, exception.handle(), c"name"),
+        message: string_member(cx, exception.handle(), c"message"),
+        text: pending
+            .then(|| string(cx, exception.handle()))
+            .flatten()
+            .unwrap_or_else(|| "uncaught exception".into()),
+    }
+}
+
+/// What a script gets thrown for `error`.
+fn thrown(cx: &mut JSContext, global: &GlobalScope, error: Error) -> Thrown {
+    throw_dom_exception(cx, global, error);
+    take_exception(cx)
+}
+
+/// The dictionary `value` converts to, as the argument of a constructor does.
+fn dictionary<T: FromJSValConvertible<Config = ()>>(
+    cx: &mut JSContext,
+    value: HandleValue,
+) -> Result<T, Thrown> {
+    match T::from_jsval(cx, value, ()) {
+        Ok(ConversionResult::Success(dictionary)) => Ok(dictionary),
+        Ok(ConversionResult::Failure(message)) => {
+            let message = message.to_string_lossy();
+            Err(Thrown {
+                name: Some("TypeError".into()),
+                text: format!("TypeError: {message}"),
+                message: Some(message.into_owned()),
+            })
+        },
+        Err(()) => Err(take_exception(cx)),
+    }
+}
+
+#[expect(unsafe_code)]
+fn dispatch_event(
+    cx: &mut JSContext,
+    element: &Element,
+    type_: &str,
+    init: &str,
+) -> Result<(), Thrown> {
+    let window = element.owner_window();
+    let mut realm = enter_auto_realm(cx, &*window);
+    let cx = &mut realm.current_realm();
+    let json: Vec<u16> = init.encode_utf16().collect();
+    rooted!(&in(cx) let mut init = UndefinedValue());
+    // SAFETY: `json` outlives the call, which reads that many code units of it.
+    if !unsafe { JS_ParseJSON(cx, json.as_ptr(), json.len() as u32, init.handle_mut()) } {
+        return Err(take_exception(cx));
+    }
+    let init = init.handle();
+    let name = DOMString::from(type_);
+    // A constructor sees the members of its own class only, such as `key` on a keyboard event.
+    let event: Fallible<DomRoot<Event>> = match type_ {
+        "click" | "dblclick" | "mousedown" | "mouseup" | "mousemove" | "mouseover" |
+        "mouseout" | "mouseenter" | "mouseleave" => {
+            let init: RootedTraceableBox<MouseEventInit> = dictionary(cx, init)?;
+            MouseEvent::Constructor(cx, &window, None, name, &init).map(DomRoot::upcast)
+        },
+        "keydown" | "keyup" | "keypress" => {
+            let init: RootedTraceableBox<KeyboardEventInit> = dictionary(cx, init)?;
+            KeyboardEvent::Constructor(cx, &window, None, name, &init).map(DomRoot::upcast)
+        },
+        "focus" | "blur" => {
+            let init: RootedTraceableBox<FocusEventInit> = dictionary(cx, init)?;
+            FocusEvent::Constructor(cx, &window, None, name, &init).map(DomRoot::upcast)
+        },
+        "input" => {
+            let init: RootedTraceableBox<InputEventInit> = dictionary(cx, init)?;
+            InputEvent::Constructor(cx, &window, None, name, &init).map(DomRoot::upcast)
+        },
+        "submit" => {
+            let init: RootedTraceableBox<SubmitEventInit> = dictionary(cx, init)?;
+            Ok(DomRoot::upcast(SubmitEvent::Constructor(
+                cx, &window, None, name, &init,
+            )))
+        },
+        _ => {
+            let init: EventInit = dictionary(cx, init)?;
+            Event::Constructor(cx, window.upcast(), None, name, &init)
+        },
+    };
+    let event = event.map_err(|error| thrown(cx, window.upcast(), error))?;
+    let _ = element.upcast::<EventTarget>().DispatchEvent(cx, &event);
+    Ok(())
 }
