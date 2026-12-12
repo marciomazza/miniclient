@@ -15,18 +15,17 @@ use keyboard_types::CompositionState;
 use keyboard_types::webdriver::{Event as KeysEvent, send_keys};
 use pyo3::Python;
 use servo::{
-    EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
-    JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext, Servo, ServoBuilder,
-    SiteData, SoftwareRenderingContext, StorageType, UrlRequest, UserContentManager, UserScript,
-    WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad, WebResourceResponse, WebView,
-    WebViewBuilder, WebViewDelegate, WebViewPoint,
+    ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
+    JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MiniScriptCommand, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext,
+    Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType, UrlRequest,
+    UserContentManager, UserScript, WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::BrowsingContextId;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
-use webdriver::error::ErrorStatus;
 
 use crate::headed::{self, PageWindow};
 use crate::ops::{self, FetchRequest};
@@ -104,15 +103,11 @@ enum Command {
         replace: bool,
         reply: oneshot::Sender<EvalOutcome>,
     },
-    Evaluate {
-        view: ViewId,
-        js: String,
-        reply: oneshot::Sender<Result<JSValue, EvalError>>,
-    },
     Find {
         view: ViewId,
         root: Option<String>,
         selector: String,
+        text: Option<String>,
         reply: oneshot::Sender<Result<Vec<String>, EvalError>>,
     },
     Property {
@@ -120,6 +115,12 @@ enum Command {
         element: String,
         name: &'static str,
         reply: oneshot::Sender<Result<JSValue, EvalError>>,
+    },
+    Attribute {
+        view: ViewId,
+        element: String,
+        name: String,
+        reply: oneshot::Sender<Result<Option<String>, EvalError>>,
     },
     Act {
         view: ViewId,
@@ -394,7 +395,7 @@ pub(crate) fn not_found_message(element: &str) -> String {
 }
 
 /// What a method of an element no longer in the page's document fails with.
-pub(crate) fn not_found(element: &str) -> EvalError {
+fn not_found(element: &str) -> EvalError {
     js_error("Error", not_found_message(element))
 }
 
@@ -458,27 +459,16 @@ async fn handle(command: Command) {
             .await;
             reply.send(outcome).ok();
         }
-        Command::Evaluate {
-            view: id,
-            js,
-            reply,
-        } => {
-            let outcome = async {
-                let view = view(id)?;
-                view.unless_crashed(view.evaluate(&js)).await
-            }
-            .await;
-            reply.send(outcome).ok();
-        }
         Command::Find {
             view: id,
             root,
             selector,
+            text,
             reply,
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.find(root, selector)).await
+                view.unless_crashed(view.find(root, selector, text)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -492,6 +482,19 @@ async fn handle(command: Command) {
             let outcome = async {
                 let view = view(id)?;
                 view.unless_crashed(view.property(element, name)).await
+            }
+            .await;
+            reply.send(outcome).ok();
+        }
+        Command::Attribute {
+            view: id,
+            element,
+            name,
+            reply,
+        } => {
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.attribute(element, name)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -806,12 +809,12 @@ impl View {
         Ok(None)
     }
 
-    /// Sends the page's script thread the WebDriver command `command` builds around its reply
-    /// channel, and waits for the answer. A document a navigation is replacing has none to
-    /// give, so that waits for the new one.
+    /// Waits for the answer to the script command `send` sends with the reply channel it is
+    /// given. A document a navigation is replacing has none to give, so that waits for the
+    /// new one.
     async fn script_command<T>(
         &self,
-        command: impl Fn(GenericSender<Result<T, ErrorStatus>>) -> WebDriverScriptCommand,
+        send: impl Fn(GenericSender<Result<T, ErrorStatus>>),
     ) -> Result<Result<T, ErrorStatus>, EvalError>
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static,
@@ -819,16 +822,11 @@ impl View {
         let answer = async {
             loop {
                 let (sender, receiver) = generic_channel::channel().ok_or_else(closed)?;
-                engine()
-                    .servo
-                    .execute_webdriver_command(WebDriverCommandMsg::ScriptCommand(
-                        BrowsingContextId::from(self.webview.id()),
-                        command(sender),
-                    ));
+                send(sender);
                 let (tx, rx) = oneshot::channel();
                 // A thread of its own receives the answer. This one serves the requests the
-                // page may be blocked on, and Servo panics answering a receiver dropped early,
-                // as by a timeout here.
+                // page may be blocked on, and Servo panics answering a WebDriver command whose
+                // receiver was dropped early, as by a timeout here.
                 std::thread::spawn(move || {
                     tx.send(receiver.recv().ok()).ok();
                 });
@@ -849,17 +847,46 @@ impl View {
             .unwrap_or_else(|_| Err(EvalError::Other("the page did not answer".into())))
     }
 
-    /// The WebDriver ids of the elements matching `selector`, in document order: the
-    /// descendants of the element `root`, or without one the whole document's.
-    async fn find(&self, root: Option<String>, selector: String) -> Result<Vec<String>, EvalError> {
+    fn send_webdriver(&self, command: WebDriverScriptCommand) {
+        engine()
+            .servo
+            .execute_webdriver_command(WebDriverCommandMsg::ScriptCommand(
+                BrowsingContextId::from(self.webview.id()),
+                command,
+            ));
+    }
+
+    /// The WebDriver ids of the elements matching `selector` whose `textContent` contains
+    /// `text`, when given, in document order: the descendants of the element `root`, or without
+    /// one the whole document's.
+    async fn find(
+        &self,
+        root: Option<String>,
+        selector: String,
+        text: Option<String>,
+    ) -> Result<Vec<String>, EvalError> {
         let found = self
-            .script_command(|reply| match root.clone() {
-                Some(root) => WebDriverScriptCommand::FindElementElementsCSSSelector(
-                    selector.clone(),
-                    root,
-                    reply,
-                ),
-                None => WebDriverScriptCommand::FindElementsCSSSelector(selector.clone(), reply),
+            .script_command(|reply| {
+                let selector = selector.clone();
+                match (text.clone(), root.clone()) {
+                    // No WebDriver command filters by text.
+                    (Some(text), root) => self.webview.run_mini_script_command(
+                        MiniScriptCommand::FindElementsWithText {
+                            selector,
+                            text,
+                            root,
+                            reply,
+                        },
+                    ),
+                    (None, Some(root)) => {
+                        self.send_webdriver(WebDriverScriptCommand::FindElementElementsCSSSelector(
+                            selector, root, reply,
+                        ))
+                    }
+                    (None, None) => self.send_webdriver(
+                        WebDriverScriptCommand::FindElementsCSSSelector(selector, reply),
+                    ),
+                }
             })
             .await?;
         found.or_else(|error| match (error, root) {
@@ -875,7 +902,26 @@ impl View {
     /// What the JS property `name` of the element with WebDriver id `element` holds.
     async fn property(&self, element: String, name: &'static str) -> Result<JSValue, EvalError> {
         self.script_command(|reply| {
-            WebDriverScriptCommand::GetElementProperty(element.clone(), name.into(), reply)
+            self.send_webdriver(WebDriverScriptCommand::GetElementProperty(
+                element.clone(),
+                name.into(),
+                reply,
+            ))
+        })
+        .await?
+        .map_err(|error| refusal(error, Some(&element)))
+    }
+
+    /// What `getAttribute(name)` answers on the element with WebDriver id `element`. WebDriver's
+    /// own command answers "true" for a boolean attribute instead.
+    async fn attribute(&self, element: String, name: String) -> Result<Option<String>, EvalError> {
+        self.script_command(|reply| {
+            self.webview
+                .run_mini_script_command(MiniScriptCommand::GetAttribute {
+                    element: element.clone(),
+                    name: name.clone(),
+                    reply,
+                })
         })
         .await?
         .map_err(|error| refusal(error, Some(&element)))
@@ -1314,33 +1360,37 @@ impl Handle {
         rx
     }
 
-    /// Runs `js` and answers its completion value as Servo marshals it, an element as its
-    /// WebDriver id.
-    pub(crate) fn send_evaluate(
-        &self,
-        js: String,
-    ) -> oneshot::Receiver<Result<JSValue, EvalError>> {
-        let (reply, rx) = oneshot::channel();
-        send(Command::Evaluate {
-            view: self.view,
-            js,
-            reply,
-        });
-        rx
-    }
-
-    /// The WebDriver ids of the elements matching `selector`, in document order: the
-    /// descendants of the element `root`, or without one the whole document's.
+    /// The WebDriver ids of the elements matching `selector` whose `textContent` contains
+    /// `text`, when given, in document order: the descendants of the element `root`, or without
+    /// one the whole document's.
     pub(crate) fn send_find(
         &self,
         root: Option<String>,
         selector: String,
+        text: Option<String>,
     ) -> oneshot::Receiver<Result<Vec<String>, EvalError>> {
         let (reply, rx) = oneshot::channel();
         send(Command::Find {
             view: self.view,
             root,
             selector,
+            text,
+            reply,
+        });
+        rx
+    }
+
+    /// What `getAttribute(name)` answers on the element with WebDriver id `element`.
+    pub(crate) fn send_attribute(
+        &self,
+        element: String,
+        name: String,
+    ) -> oneshot::Receiver<Result<Option<String>, EvalError>> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Attribute {
+            view: self.view,
+            element,
+            name,
             reply,
         });
         rx

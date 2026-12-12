@@ -3321,7 +3321,6 @@ dependencies = [
  "servo-base",
  "tokio",
  "url",
- "webdriver",
  "winit",
 ]
 

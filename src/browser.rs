@@ -38,44 +38,6 @@ fn element_js(handle: &str, code: &str) -> String {
     )
 }
 
-/// The elements in the array the JS expression `found_js` answers, reached from `root`: the
-/// element `handle`, or without one the document.
-async fn elements(
-    view: &runtime::Handle,
-    handle: Option<&str>,
-    found_js: &str,
-) -> Result<Vec<Element>, EvalError> {
-    let root_js = handle.map_or_else(
-        || "document".to_string(),
-        |handle| format!("window.webdriverElement({})", json_str(handle)),
-    );
-    // The elements cross as their WebDriver ids, which only the completion value itself can
-    // carry, so a missing root and a selector error take its other shapes.
-    let js = format!(
-        "(() => {{
-          const root = {root_js};
-          if (!root) return null;
-          try {{ return {found_js}; }} catch (error) {{ return error.message; }}
-        }})()"
-    );
-    let found = view
-        .send_evaluate(js)
-        .await
-        .unwrap_or_else(|_| Err(closed()))?;
-    match found {
-        JSValue::Null => Err(runtime::not_found(handle.unwrap_or_default())),
-        JSValue::String(message) => Err(runtime::syntax_error(message)),
-        JSValue::Array(found) => found
-            .into_iter()
-            .map(|found| match found {
-                JSValue::Element(id) => Ok(Element::new(*view, id)),
-                other => Err(EvalError::Other(format!("unexpected element {other:?}"))),
-            })
-            .collect(),
-        other => Err(EvalError::Other(format!("unexpected elements {other:?}"))),
-    }
-}
-
 /// Every element matching `selector` under the element `root`, or without one in the document,
 /// whose `textContent` contains `text` when given.
 async fn find_all(
@@ -84,19 +46,15 @@ async fn find_all(
     selector: &str,
     text: Option<&str>,
 ) -> Result<Vec<Element>, EvalError> {
-    let Some(text) = text else {
-        let ids = view
-            .send_find(root.map(String::from), selector.into())
-            .await
-            .unwrap_or_else(|_| Err(closed()))?;
-        return Ok(ids.into_iter().map(|id| Element::new(*view, id)).collect());
-    };
-    let found_js = format!(
-        "Array.from(root.querySelectorAll({})).filter(m => m.textContent.includes({}))",
-        json_str(selector),
-        json_str(text)
-    );
-    elements(view, root, &found_js).await
+    let ids = view
+        .send_find(
+            root.map(String::from),
+            selector.into(),
+            text.map(String::from),
+        )
+        .await
+        .unwrap_or_else(|_| Err(closed()))?;
+    Ok(ids.into_iter().map(|id| Element::new(*view, id)).collect())
 }
 
 // The caret an input keeps from earlier edits differs between engines, so typing into one not
@@ -430,10 +388,10 @@ impl Element {
     }
 
     pub async fn attr(&self, name: &str) -> Result<Option<String>, EvalError> {
-        decode(
-            self.read(&format!("this.getAttribute({})", json_str(name)))
-                .await?,
-        )
+        self.view
+            .send_attribute(self.handle.clone(), name.into())
+            .await
+            .unwrap_or_else(|_| Err(closed()))
     }
 
     /// The parent element, or `None` if it has none (e.g. the root `<html>` element, or it's
@@ -665,6 +623,27 @@ mod tests {
         assert_eq!(p.inner_html().await.unwrap(), "hi");
         assert_eq!(p.html().await.unwrap(), "<p>hi</p>");
         assert!(p.parent().await.unwrap().is_some());
+
+        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
+    }
+
+    #[tokio::test]
+    async fn attr_and_find_with_text_send_no_javascript() {
+        let page = empty_page().await;
+        page.eval(
+            r#"document.body.innerHTML = '<div id="d"><p>a</p><p>b</p></div>';"#.into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
+        let d = page.find("#d", None).await.unwrap().unwrap();
+        let sent = EVALUATIONS.load(Ordering::Relaxed);
+
+        assert_eq!(d.attr("id").await.unwrap().as_deref(), Some("d"));
+        assert!(page.find("p", Some("b")).await.unwrap().is_some());
+        assert_eq!(page.find_all("p", Some("b")).await.unwrap().len(), 1);
+        assert!(d.find("p", Some("b")).await.unwrap().is_some());
+        assert_eq!(d.find_all("p", Some("b")).await.unwrap().len(), 1);
 
         assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
     }

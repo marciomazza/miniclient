@@ -61,12 +61,13 @@ forward to them. There is no direct API to DOM or htmx objects — they live ins
 JS realm. An `Element` names its node by the WebDriver id Servo gives it. A method reaches the
 page in one of three ways:
 
-- A WebDriver script command, run in Rust on the page's script thread, sent with
-  `runtime::Handle::send_find` or `send_property`: `find` and `find_all` without `text`, and
-  the reads `text`, `html`, `inner_html`, `tag_name` and `parent`.
+- A script command, run in Rust on the page's script thread, sent with
+  `runtime::Handle::send_find`, `send_property` or `send_attribute`: `find`, `find_all` and
+  the reads `text`, `html`, `inner_html`, `tag_name`, `parent` and `attr`. It is one of Servo's
+  WebDriver commands where that means the same, else a `MiniScriptCommand`, which mini's Servo
+  patch adds in `servo/components/shared/embedder/mini.rs`.
 - JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: `Wait::None` for reads,
   `Wait::Promise` for the public `eval()`, `Wait::Settle` for anything that changes the page.
-  `find` and `find_all` with `text` use `send_evaluate`, which answers the elements found.
 - Trusted user input (`click`, `fill`, `type`) sent through Servo's embedder input API, with
   `send_act`.
 

@@ -16,8 +16,6 @@ servo = { path = "servo/components/servo", default-features = false, features = 
 # The reply channels and browsing context ids of Servo's WebDriver commands, which `servo` does
 # not re-export.
 servo-base = { path = "servo/components/shared/base" }
-# The errors of those commands, in the version Servo uses.
-webdriver = "0.54.0"
 async-trait = "0.1"
 dpi = "0.1"
 euclid = "0.22"

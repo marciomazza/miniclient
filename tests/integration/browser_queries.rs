@@ -167,6 +167,31 @@ async fn find_all_with_text_filters_every_match() {
     assert!(page.find_all("li", Some("xyz")).await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn find_all_with_text_answers_in_document_order_within_its_root() {
+    let html = "<p>a1</p><div id='d'><p>a2</p><span><p>a3</p></span><p>b</p></div><p>a4</p>";
+    let page = page_with(html).await;
+    let d = page.find("#d", None).await.unwrap().unwrap();
+
+    let all = page.find_all("p", Some("a")).await.unwrap();
+    assert_eq!(collect_texts(&all).await, vec!["a1", "a2", "a3", "a4"]);
+    let inside = d.find_all("p", Some("a")).await.unwrap();
+    assert_eq!(collect_texts(&inside).await, vec!["a2", "a3"]);
+    let first = d.find("p", Some("a")).await.unwrap().unwrap();
+    assert_eq!(first.text().await.unwrap(), "a2");
+}
+
+#[tokio::test]
+async fn attr_is_the_attribute_as_written() {
+    let page = page_with("<input id='a' disabled=''><input id='b' disabled='x'>").await;
+    let a = page.find("#a", None).await.unwrap().unwrap();
+    let b = page.find("#b", None).await.unwrap().unwrap();
+
+    assert_eq!(a.attr("disabled").await.unwrap().as_deref(), Some(""));
+    assert_eq!(b.attr("disabled").await.unwrap().as_deref(), Some("x"));
+    assert_eq!(a.attr("readonly").await.unwrap(), None);
+}
+
 async fn collect_texts(els: &[_miniclient::browser::Element]) -> Vec<String> {
     let mut out = Vec::with_capacity(els.len());
     for el in els {
@@ -234,6 +259,8 @@ async fn element_removed_from_the_document_is_not_found() {
     assert_not_found(d.find("p", None).await);
     assert_not_found(d.find_all("p", None).await);
     assert_not_found(d.find("p", Some("hi")).await);
+    assert_not_found(d.find_all("p", Some("hi")).await);
+    assert_not_found(d.attr("id").await);
     assert_not_found(d.text().await);
     assert_not_found(d.tag_name().await);
     assert_not_found(d.inner_html().await);
@@ -282,6 +309,7 @@ async fn find_in_a_document_without_a_root_matches_nothing() {
 
     assert!(page.find("p", None).await.unwrap().is_none());
     assert!(page.find_all("p", None).await.unwrap().is_empty());
+    assert!(page.find_all("p", Some("hi")).await.unwrap().is_empty());
 }
 
 /// The engine thread answers the request behind a registered function, so a query must not hold
@@ -315,19 +343,22 @@ async fn closing_a_page_with_a_query_pending_leaves_other_pages_working() {
     mock.hang("http://localhost/hang");
     let busy = blank_page(&mock).await;
     let other = blank_page(&mock).await;
+    let body = busy.find("body", None).await.unwrap().unwrap();
 
     let request_js =
         "{ const xhr = new XMLHttpRequest(); xhr.open('GET', '/hang', false); xhr.send(); }";
     let blocked = busy.eval(request_js.into(), Wait::None);
     let pending = busy.find("body", None);
+    let pending_text = busy.find("body", Some("hi"));
+    let pending_attr = body.attr("id");
     let close = async {
         // The page is inside the request by now, with the query queued behind it.
         mock.wait_hanging(1);
         busy.close();
     };
-    // Either call may fail or have answered just before the page closed.
-    let (_blocked, _pending, ()) = tokio::time::timeout(Duration::from_secs(20), async {
-        tokio::join!(blocked, pending, close)
+    // Any call may fail or have answered just before the page closed.
+    let _ = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(blocked, pending, pending_text, pending_attr, close)
     })
     .await
     .expect("a closed page answers its pending calls");
