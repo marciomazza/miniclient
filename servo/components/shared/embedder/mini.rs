@@ -21,6 +21,10 @@ pub struct Thrown {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum MiniScriptCommand {
+    /// The URL of the document. WebDriver's command answers "about:blank" where there is none.
+    GetUrl {
+        reply: GenericSender<Result<String, ErrorStatus>>,
+    },
     /// What `getAttribute(name)` answers on `element`.
     GetAttribute {
         element: String,

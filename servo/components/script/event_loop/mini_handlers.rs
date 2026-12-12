@@ -79,6 +79,13 @@ pub(crate) fn handle(
     command: MiniScriptCommand,
 ) {
     match command {
+        MiniScriptCommand::GetUrl { reply } => {
+            let url = documents
+                .find_document(pipeline)
+                .map(|document| document.url().into_string())
+                .ok_or(ErrorStatus::NoSuchWindow);
+            let _ = reply.send(url);
+        },
         MiniScriptCommand::GetAttribute {
             element,
             name,
