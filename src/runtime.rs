@@ -18,9 +18,9 @@ use servo::{
     ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
     JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MiniScriptCommand, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext,
-    Servo, ServoBuilder, SiteData, SoftwareRenderingContext, StorageType, Thrown, UrlRequest,
-    UserContentManager, UserScript, WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
+    Servo, ServoBuilder, SoftwareRenderingContext, Thrown, UrlRequest, UserContentManager,
+    UserScript, WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad, WebResourceResponse,
+    WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::BrowsingContextId;
@@ -137,9 +137,6 @@ enum Command {
         name: String,
         callable: Arc<RustCallable>,
         reply: oneshot::Sender<EvalOutcome>,
-    },
-    ClearSiteData {
-        reply: std::sync::mpsc::Sender<()>,
     },
     /// A script command Servo drops unanswered.
     #[cfg(test)]
@@ -573,20 +570,6 @@ async fn handle(command: Command) {
             .await;
             reply.send(outcome).ok();
         }
-        Command::ClearSiteData { reply } => {
-            let engine = engine();
-            let manager = engine.servo.site_data_manager();
-            manager.clear_cookies(None);
-            let sites: Vec<String> = manager
-                .site_data(StorageType::Local)
-                .iter()
-                .map(SiteData::name)
-                .collect();
-            let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
-            manager.clear_site_data(&sites, StorageType::Local);
-            engine.servo.network_manager().clear_cache();
-            reply.send(()).ok();
-        }
         #[cfg(test)]
         Command::DropScript { view: id, reply } => {
             let outcome = async { view(id)?.script_command::<()>(drop).await.map(|_| None) }.await;
@@ -662,6 +645,8 @@ async fn open_view(
     let mut builder = WebViewBuilder::new(&engine.servo, rendering)
         .delegate(delegate.clone())
         .user_content_manager(engine.user_content.clone())
+        // Cookies, storage and HTTP cache of its own, gone once the page has closed.
+        .data_threads(engine.servo.new_data_threads())
         // Opening straight at the first URL keeps about:blank out of history.
         .url(url.unwrap_or_else(blank_url));
     if let Some(window) = &window {
@@ -1629,16 +1614,6 @@ impl Handle {
         });
         rx
     }
-}
-
-/// Empties the cookie jar, `localStorage` and the HTTP cache; `sessionStorage` already belongs
-/// to each WebView.
-// shortcut: Servo keeps this state for every WebView, so this clears every page's at once;
-// upgrade when Servo partitions this state per WebView.
-pub(crate) fn clear_site_data() {
-    let (reply, rx) = std::sync::mpsc::channel();
-    send(Command::ClearSiteData { reply });
-    await_reply(rx);
 }
 
 /// Blocks until the engine thread replies, with the GIL released: the engine thread may need it

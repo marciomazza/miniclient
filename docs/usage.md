@@ -38,11 +38,9 @@ on exit.
   memory of that spare `WebView`.
 
 The `Browser` boots the next page in the background, so opening a page per test is nearly free.
-Pages have their own DOM and `sessionStorage`, but share the `Browser`'s httpx client. Every page
-in the process also shares one cookie jar, `localStorage` and HTTP cache, emptied by each new
-page: run one test at a time per process (see
-[Known limitations](architecture.md#known-limitations)). `close()` the `Browser` (or use it as a
-context manager) to close every page it opened and its httpx client. With pytest:
+Pages have their own DOM, cookies, web storage and HTTP cache, but share the `Browser`'s httpx
+client. `close()` the `Browser` (or use it as a context manager) to close every page it opened
+and its httpx client. With pytest:
 
 ```python
 @pytest.fixture(scope="session")

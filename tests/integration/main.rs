@@ -3,6 +3,7 @@
 mod browser_cookies;
 mod browser_htmx;
 mod browser_input;
+mod browser_isolation;
 mod browser_navigation;
 mod browser_queries;
 mod browser_resource_fetch;

@@ -100,7 +100,6 @@ impl Browser {
         let first = runtime::blank_url()
             .join(url)
             .map_err(|e| EvalError::Other(format!("invalid URL {url}: {e}")))?;
-        runtime::clear_site_data();
         let prebooted = {
             let mut next = self.next.lock().expect("preboot mutex poisoned");
             let prebooted = next.take();

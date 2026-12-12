@@ -19,13 +19,13 @@ Behavior diverges from other browsers where:
 - Servo itself differs from them (see _Known limitations_ and
   [Known regressions](known-regressions.md));
 - mini patches Servo, in `servo/`: the hook that hands each request to the fetch backend, the
-  script commands its page and element methods run instead of JavaScript, and a few fixes, each
-  with a regression test;
+  script commands its page and element methods run instead of JavaScript, the data threads that
+  give each `WebView` its own cookies, storage and HTTP cache, and a few fixes, each with a
+  regression test;
 - `mini.js`, injected into every page, wraps `fetch`, `XMLHttpRequest` and `setTimeout` to
   know when the page has settled;
 - every request goes to the fetch backend (httpx) or a `mounts` directory, never to Servo's
-  own network stack;
-- pages share the state Servo keeps per process (see _Known limitations_).
+  own network stack.
 
 ## How this was made
 
@@ -74,7 +74,8 @@ build, runs as is.
 turns on `:has()`, `IntersectionObserver` and `document.adoptedStyleSheets`, which Servo keeps
 behind prefs. `hidden="until-found"` is reflected, but find-in-page never reveals it.
 
-**One Servo per process, so tests run sequentially.** Every `Page` is a `WebView` of the same
-Servo, so pages share its cookie jar, `localStorage` and HTTP cache. A new `Page` empties all
-three, for every page still open too. Run one test at a time per process; to run tests in
-parallel, use separate processes (e.g. `pytest -n auto`).
+**One Servo per process.** Every `Page` is a `WebView` of the same Servo, with a cookie jar,
+web storage and HTTP cache of its own, kept in Servo data threads started for it: a page never
+sees what another one stored, open at the same time or not, and a `SharedWorker` serves its own
+page only. `storage` events and `BroadcastChannel` are not kept apart between pages of the same
+origin yet. To run tests in parallel, use separate processes (e.g. `pytest -n auto`).

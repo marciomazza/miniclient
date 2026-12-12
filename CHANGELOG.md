@@ -27,8 +27,6 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
 - `click()` sends trusted pointer and mouse events and runs the browser's own activation
   (checkbox, `<label>`, link, submit button). `type()` types key by key with trusted keyboard
   events and keeps the focus.
-- Every page in a process shares one cookie jar, `localStorage` and HTTP cache, and a new `Page`
-  empties them, for the pages still open too: run one test at a time per process.
 
 ### Changed
 

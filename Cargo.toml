@@ -40,6 +40,10 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 [dev-dependencies]
 # `ServoTestUtils.panic()`, to crash a page's script thread on purpose; never in the wheel.
 servo = { path = "servo/components/servo", default-features = false, features = ["testbinding"] }
+# The process-wide fetch thread, for the test that a closed page's fetches do not stop it.
+servo-net-traits = { path = "servo/components/shared/net" }
+# The channels of the storage threads, for the test that their exit is not awaited forever.
+servo-storage-traits = { path = "servo/components/shared/storage" }
 glob = "0.3"
 proptest = "1.11"
 regex = "1"
