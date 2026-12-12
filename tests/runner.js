@@ -172,12 +172,25 @@
         const ae = [...s._ae, ...ancestorsAe];
         for (const t of s.tests) {
             for (const b of be) await b.call(_ctx);
-            const runTest = () =>
+            const runBody = () =>
                 t.fn.length >= 1
                     ? new Promise((resolve, reject) => {
                           t.fn.call(_ctx, (err) => (err ? reject(err) : resolve()));
                       })
                     : t.fn.call(_ctx);
+            // A test that never finishes (an assertion thrown in a callback, before `done`)
+            // fails by name here, instead of stalling the whole file until the eval gives up.
+            const runTest = async () => {
+                let timer;
+                const deadline = new Promise((_, reject) => {
+                    timer = realSetTimeout(() => reject(new Error("test never finished")), 10000);
+                });
+                try {
+                    await Promise.race([runBody(), deadline]);
+                } finally {
+                    realClearTimeout(timer);
+                }
+            };
             try {
                 const testName = `${s.name}::${t.name}`;
                 if (globalThis.__timerSlackTests?.has(testName)) {
