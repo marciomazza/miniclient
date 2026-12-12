@@ -137,6 +137,12 @@ enum Command {
     ClearSiteData {
         reply: std::sync::mpsc::Sender<()>,
     },
+    /// A script command Servo drops unanswered.
+    #[cfg(test)]
+    DropScript {
+        view: ViewId,
+        reply: oneshot::Sender<EvalOutcome>,
+    },
     Pause {
         duration: Duration,
         reply: oneshot::Sender<()>,
@@ -544,6 +550,11 @@ async fn handle(command: Command) {
             engine.servo.network_manager().clear_cache();
             reply.send(()).ok();
         }
+        #[cfg(test)]
+        Command::DropScript { view: id, reply } => {
+            let outcome = async { view(id)?.script_command::<()>(drop).await.map(|_| None) }.await;
+            reply.send(outcome).ok();
+        }
         Command::Pause { duration, reply } => {
             tokio::time::sleep(duration).await;
             reply.send(()).ok();
@@ -811,7 +822,7 @@ impl View {
 
     /// Waits for the answer to the script command `send` sends with the reply channel it is
     /// given. A document a navigation is replacing has none to give, so that waits for the
-    /// new one.
+    /// new one; a page with no load pending fails with why it gave none.
     async fn script_command<T>(
         &self,
         send: impl Fn(GenericSender<Result<T, ErrorStatus>>),
@@ -819,32 +830,40 @@ impl View {
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static,
     {
-        let answer = async {
-            loop {
-                let (sender, receiver) = generic_channel::channel().ok_or_else(closed)?;
-                send(sender);
-                let (tx, rx) = oneshot::channel();
-                // A thread of its own receives the answer. This one serves the requests the
-                // page may be blocked on, and Servo panics answering a WebDriver command whose
-                // receiver was dropped early, as by a timeout here.
-                std::thread::spawn(move || {
-                    tx.send(receiver.recv().ok()).ok();
-                });
-                match rx.await {
-                    Ok(Some(Err(ErrorStatus::NoSuchWindow))) | Ok(None) | Err(_) => {}
-                    Ok(Some(answer)) => return Ok(answer),
-                }
-                // Servo also drops the command of a page that is gone.
-                if *self.delegate.closed.borrow() {
-                    return Err(closed());
-                }
-                self.settle_loads().await?;
-                tokio::time::sleep(Duration::from_millis(1)).await;
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        loop {
+            let loading = self.loading();
+            let (sender, receiver) = generic_channel::channel().ok_or_else(closed)?;
+            send(sender);
+            let (tx, rx) = oneshot::channel();
+            // A thread of its own receives the answer. This one serves the requests the
+            // page may be blocked on, and Servo panics answering a WebDriver command whose
+            // receiver was dropped early, as by a timeout here.
+            std::thread::spawn(move || {
+                tx.send(receiver.recv().ok()).ok();
+            });
+            let cause = match tokio::time::timeout_at(deadline, rx).await {
+                Err(_) => return Err(EvalError::Other("the page did not answer".into())),
+                Ok(Ok(Some(Err(ErrorStatus::NoSuchWindow)))) => "it has no document",
+                Ok(Ok(None) | Err(_)) => "Servo dropped the command",
+                Ok(Ok(Some(answer))) => return Ok(answer),
+            };
+            // Servo also drops the command of a page that is gone.
+            if *self.delegate.closed.borrow() {
+                return Err(closed());
             }
-        };
-        tokio::time::timeout(TIMEOUT, answer)
-            .await
-            .unwrap_or_else(|_| Err(EvalError::Other("the page did not answer".into())))
+            // The engine may not have heard yet of the navigation that took the document away.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            if !(loading || self.loading())
+                || tokio::time::timeout_at(deadline, self.settle_loads())
+                    .await
+                    .is_err()
+            {
+                return Err(EvalError::Other(format!(
+                    "the page did not answer: {cause}"
+                )));
+            }
+        }
     }
 
     fn send_webdriver(&self, command: WebDriverScriptCommand) {
@@ -1486,6 +1505,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{EvalError, Handle, Wait, close, open};
+    use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
 
     #[test]
     fn a_view_whose_first_load_fails_is_closed() {
@@ -1535,6 +1555,62 @@ mod tests {
             .expect("channel must not drop")
             .expect("settled eval must not error");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        close(rt);
+    }
+
+    #[test]
+    fn a_script_command_dropped_by_an_idle_page_fails_at_once_with_the_cause() {
+        let rt = open(HashMap::new(), None, None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let started = std::time::Instant::now();
+        super::send(super::Command::DropScript {
+            view: rt.view,
+            reply,
+        });
+        let outcome = rx.blocking_recv().unwrap();
+        assert!(
+            matches!(&outcome, Err(EvalError::Other(m)) if m.contains("dropped")),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        close(rt);
+    }
+
+    /// Never answers a request.
+    struct Hanging;
+
+    #[async_trait::async_trait(?Send)]
+    impl FetchBackend for Hanging {
+        async fn fetch(&self, _request: FetchRequest) -> Result<FetchResponse, String> {
+            std::future::pending().await
+        }
+
+        fn abort(&self, _request_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[ignore = "takes the whole timeout: only a load that never ends keeps a command waiting"]
+    fn a_script_command_dropped_while_a_load_hangs_fails_with_the_cause() {
+        let rt = open(HashMap::new(), Some(std::sync::Arc::new(Hanging)), None)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        let _navigation = rt.send_navigate("/slow", false);
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        super::send(super::Command::DropScript {
+            view: rt.view,
+            reply,
+        });
+        let outcome = rx.blocking_recv().unwrap();
+        assert!(
+            matches!(&outcome, Err(EvalError::Other(m)) if m.contains("dropped")),
+            "{outcome:?}"
+        );
         close(rt);
     }
 
