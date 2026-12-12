@@ -61,7 +61,9 @@ jobs:
       # develop reuses the debug dependencies the Rust tests built.
       - run: uv sync --no-install-project
       - run: uvx maturin develop --uv
-      - run: uv run --no-sync pytest tests/ -n auto --cov-report=term-missing
+      # One line per test and a deadline, so a hang names the test instead of running for hours.
+      - run: uv run --no-sync pytest tests/ -n auto -v -o faulthandler_timeout=120 --cov-report=term-missing
+        timeout-minutes: 15
       - uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
