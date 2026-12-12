@@ -810,6 +810,29 @@ async fn a_script_assigning_location_navigates_the_page() {
     }
 }
 
+/// An eval still waiting on its promise when the page navigates away answers nothing, however
+/// early its next poll reaches the new document.
+#[tokio::test]
+async fn an_eval_pending_across_a_navigation_answers_nothing() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/a", "<p>a</p>");
+    mock.html("http://localhost/b", "<p>b</p>");
+    let page = blank_page(&mock).await;
+
+    // The window is a few scheduler ticks wide, so one navigation rarely lands in it.
+    for round in 0..50 {
+        let path = if round % 2 == 0 { "/a" } else { "/b" };
+        let outcome = page
+            .eval(
+                format!("new Promise(() => location.assign('{path}'))"),
+                Wait::Settle,
+            )
+            .await;
+        assert_eq!(outcome.expect("script must not error"), None, "{round}");
+        assert_eq!(eval_str(&page, "location.pathname").await, path, "{round}");
+    }
+}
+
 #[tokio::test]
 async fn location_replace_does_not_grow_history() {
     let mock = MockFetchBackend::new();

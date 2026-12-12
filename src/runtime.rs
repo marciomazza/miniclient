@@ -604,9 +604,18 @@ impl View {
 
     /// Runs a `__mini.run`/`__mini.take` call and reads the [`Answer`] it returns.
     async fn evaluate_answer(&self, script: &str) -> Result<Answer, EvalError> {
-        let JSValue::String(text) = self.evaluate(script).await? else {
-            return Err(EvalError::Other(format!("unexpected answer to {script}")));
-        };
+        // A new document takes evals before its `<head>` is parsed, which is when Servo runs
+        // the user script that defines `__mini`.
+        let guarded = format!("globalThis.__mini ? {script} : null");
+        let text = poll_until(
+            "the document never ran mini's user script",
+            async || match self.evaluate(&guarded).await? {
+                JSValue::String(text) => Ok(Some(text)),
+                JSValue::Null => Ok(None),
+                _ => Err(EvalError::Other(format!("unexpected answer to {script}"))),
+            },
+        )
+        .await?;
         let answer: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| EvalError::Other(e.to_string()))?;
         Ok(
