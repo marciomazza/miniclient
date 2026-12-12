@@ -1,6 +1,8 @@
 import asyncio
 import gc
+import sys
 import threading
+import time
 from wsgiref.types import StartResponse, WSGIEnvironment
 
 import httpx2 as httpx
@@ -94,6 +96,30 @@ async def test_page_abort_reaches_the_asgi_app_as_a_disconnect() -> None:
         assert await page.eval(_ABORT_JS) == "AbortError"
         await asyncio.wait_for(finished.wait(), 5)
         assert message_after_body == ["http.disconnect"]
+
+
+async def test_closing_a_page_releases_the_gil_the_engine_thread_waits_for() -> None:
+    async with AsyncBrowser(httpx_transport=httpx.ASGITransport(app=_asgi_page)) as browser:
+        page = await browser.new_page("http://testserver/")
+        pending = asyncio.ensure_future(page.eval("new Promise(r => setTimeout(r, 100))"))
+        await asyncio.sleep(0.02)  # the eval is now parked in the page
+        closing = page.__aexit__(None, None, None)
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(60)
+        try:
+            # Holds the GIL while the eval finishes, so the engine thread is waiting for it,
+            # to wake `pending`, when the close command arrives. Nothing in between may let
+            # go of the GIL, as code that coverage sees for the first time would.
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                pass
+            try:
+                closing.send(None)
+            except StopIteration:
+                pass
+        finally:
+            sys.setswitchinterval(interval)
+        await pending
 
 
 async def test_page_abort_lets_a_wsgi_app_run_to_the_end() -> None:

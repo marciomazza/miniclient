@@ -13,6 +13,7 @@ use dpi::PhysicalSize;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use keyboard_types::CompositionState;
 use keyboard_types::webdriver::{Event as KeysEvent, send_keys};
+use pyo3::Python;
 use servo::{
     EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult, JSValue,
     JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction,
@@ -1175,7 +1176,21 @@ impl Handle {
 pub(crate) fn clear_site_data() {
     let (reply, rx) = std::sync::mpsc::channel();
     send(Command::ClearSiteData { reply });
-    rx.recv().ok();
+    await_reply(rx);
+}
+
+/// Blocks until the engine thread replies, with the GIL released: the engine thread may need it
+/// first, to wake a Python awaiter, and would never get to the command while the caller holds it.
+fn await_reply(rx: std::sync::mpsc::Receiver<()>) {
+    let mut rx = Some(rx);
+    // Not entered without an interpreter, as in the Rust tests: there is no GIL to release.
+    Python::try_attach(|py| {
+        let rx = rx.take().expect("taken only here");
+        py.detach(move || rx.recv().ok());
+    });
+    if let Some(rx) = rx {
+        rx.recv().ok();
+    }
 }
 
 /// Closes the page `view` points at, blocking until it is gone. A page already gone is a no-op.
@@ -1186,7 +1201,7 @@ pub(crate) fn close(view: Handle) {
         view: view.view,
         reply,
     });
-    rx.recv().ok();
+    await_reply(rx);
 }
 
 #[cfg(test)]
