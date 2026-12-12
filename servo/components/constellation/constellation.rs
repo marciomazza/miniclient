@@ -1782,8 +1782,11 @@ where
                 {
                     return warn!("Attempt to add broadcast router from an unexpected origin.");
                 }
-                self.broadcast_channels
-                    .new_broadcast_channel_router(router_id, response_sender);
+                self.broadcast_channels.new_broadcast_channel_router(
+                    router_id,
+                    response_sender,
+                    self.data_threads_id(webview_id),
+                );
             },
             ScriptToConstellationMessage::NewBroadcastChannelNameInRouter(
                 router_id,
@@ -2261,6 +2264,12 @@ where
         if let Some(port) = self.message_ports.get(&port_id) {
             self.handle_disentangle_messageports(port_id, port.entangled_with);
         }
+    }
+
+    /// Tells the data threads of a `WebView` that has its own from those of any other.
+    fn data_threads_id(&self, webview_id: WebViewId) -> Option<usize> {
+        let data_threads = self.webview_data_threads.get(&webview_id)?;
+        Some(data_threads.id())
     }
 
     /// The threads that keep the site data of a `WebView`: its own when it was created with
@@ -2998,6 +3007,12 @@ where
 
         for pipeline in interested {
             if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
+                continue;
+            }
+            // The event is for the `WebView`s that share the storage that changed.
+            if self.data_threads_id(pipeline.webview_id) !=
+                self.data_threads_id(source_pipeline.webview_id)
+            {
                 continue;
             }
 

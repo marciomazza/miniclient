@@ -18,6 +18,9 @@ pub(crate) struct BroadcastChannels {
 
     /// A map of origin to a map of channel name to a list of relevant routers.
     channels: HashMap<ImmutableOrigin, HashMap<String, Vec<BroadcastChannelRouterId>>>,
+
+    /// The data threads of the `WebView` of each router, for those that have their own.
+    data_threads: FxHashMap<BroadcastChannelRouterId, usize>,
 }
 
 impl BroadcastChannels {
@@ -27,7 +30,11 @@ impl BroadcastChannels {
         &mut self,
         router_id: BroadcastChannelRouterId,
         broadcast_callback: GenericCallback<BroadcastChannelMsg>,
+        data_threads_id: Option<usize>,
     ) {
+        if let Some(data_threads_id) = data_threads_id {
+            self.data_threads.insert(router_id, data_threads_id);
+        }
         if self.routers.insert(router_id, broadcast_callback).is_some() {
             warn!("Multiple attempts to add BroadcastChannel router.");
         }
@@ -39,6 +46,7 @@ impl BroadcastChannels {
         if self.routers.remove(&router_id).is_none() {
             warn!("Attempt to remove unknown BroadcastChannel router.");
         }
+        self.data_threads.remove(&router_id);
         // Also remove the router_id from the broadcast_channels list.
         for channels in self.channels.values_mut() {
             for routers in channels.values_mut() {
@@ -105,6 +113,10 @@ impl BroadcastChannels {
                 // Exclude the sender of the broadcast.
                 // Broadcasting locally is done at the point of sending.
                 if router == &router_id {
+                    continue;
+                }
+                // A message stays among the `WebView`s that share their site data.
+                if self.data_threads.get(router) != self.data_threads.get(&router_id) {
                     continue;
                 }
 
