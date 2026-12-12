@@ -16,7 +16,7 @@ use std::{fmt, mem};
 
 use app_units::Au;
 use atomic_refcell::{AtomicRef, AtomicRefCell};
-use cssparser::match_ignore_ascii_case;
+use cssparser::{ParseError, Parser, Token, match_ignore_ascii_case};
 use dom_struct::dom_struct;
 use embedder_traits::EmbedderMsg;
 use euclid::Rect;
@@ -6173,7 +6173,8 @@ thread_local! {
 }
 
 /// <https://drafts.csswg.org/selectors-4/#parse-a-selector>, for the DOM APIs that take a
-/// selectors string. Returns `None` if `selectors` is not a valid selector list.
+/// selectors string. Returns `None` if `selectors` is not a valid selector list, even once the
+/// pseudos stylo rejects are rewritten.
 pub(crate) fn parse_a_selector(
     selectors: &str,
     url_data: &UrlExtraData,
@@ -6182,13 +6183,95 @@ pub(crate) fn parse_a_selector(
         if let Some(selector_list) = cache.borrow_mut().get(selectors).cloned() {
             return Some(selector_list);
         }
-        let selector_list =
-            SelectorParser::parse_author_origin_no_namespace(selectors, url_data).ok()?;
+        let selector_list = SelectorParser::parse_author_origin_no_namespace(selectors, url_data)
+            .ok()
+            .or_else(|| {
+                let rewritten = rewrite_stylo_rejected_pseudos(selectors, url_data);
+                SelectorParser::parse_author_origin_no_namespace(&rewritten, url_data).ok()
+            })?;
         cache
             .borrow_mut()
             .insert(selectors.to_owned(), selector_list.clone());
         Some(selector_list)
     })
+}
+
+/// Rewrites the pseudo-classes and pseudo-elements stylo rejects but other browsers accept in
+/// DOM queries into ones stylo parses with the same matches. `:-webkit-autofill` is a legacy
+/// alias of `:autofill` (<https://html.spec.whatwg.org/multipage/#selector-autofill>), and the
+/// DOM APIs only return elements, so any parseable pseudo-element stands in for another.
+fn rewrite_stylo_rejected_pseudos(selectors: &str, url_data: &UrlExtraData) -> String {
+    fn rewrite(input: &mut Parser, url_data: &UrlExtraData, out: &mut String) {
+        let mut colons = 0;
+        loop {
+            let start = input.position();
+            let Ok(token) = input.next_including_whitespace_and_comments() else {
+                return;
+            };
+            let token = token.clone();
+            match token {
+                Token::Colon => {
+                    colons += 1;
+                    out.push(':');
+                    continue;
+                },
+                Token::Ident(ref name) if colons == 1 => out.push_str(
+                    match_ignore_ascii_case! { name,
+                        "-webkit-autofill" => "autofill",
+                        _ => input.slice_from(start),
+                    },
+                ),
+                Token::Ident(ref name) if colons == 2 => out.push_str(
+                    match_ignore_ascii_case! { name,
+                        "first-line" | "target-text" | "cue" | "cue-region" => "first-letter",
+                        _ => input.slice_from(start),
+                    },
+                ),
+                Token::Function(ref name)
+                    if colons == 2 &&
+                        (name.eq_ignore_ascii_case("cue") ||
+                            name.eq_ignore_ascii_case("cue-region")) =>
+                {
+                    let mut argument = String::new();
+                    let _ = input.parse_nested_block(|nested| {
+                        rewrite(nested, url_data, &mut argument);
+                        Ok::<_, ParseError<()>>(())
+                    });
+                    // The argument has to be a selector, or the whole list is invalid.
+                    if SelectorParser::parse_author_origin_no_namespace(&argument, url_data)
+                        .is_ok()
+                    {
+                        out.push_str("first-letter");
+                    } else {
+                        out.push_str(input.slice_from(start));
+                    }
+                },
+                Token::Function(_) |
+                Token::ParenthesisBlock |
+                Token::SquareBracketBlock |
+                Token::CurlyBracketBlock => {
+                    out.push_str(input.slice_from(start));
+                    let _ = input.parse_nested_block(|nested| {
+                        rewrite(nested, url_data, out);
+                        Ok::<_, ParseError<()>>(())
+                    });
+                    // At the end of input CSS closes an open block, so adding its closer
+                    // changes nothing.
+                    out.push(match token {
+                        Token::SquareBracketBlock => ']',
+                        Token::CurlyBracketBlock => '}',
+                        _ => ')',
+                    })
+                },
+                _ => out.push_str(input.slice_from(start)),
+            }
+            colons = 0;
+        }
+    }
+
+    let mut out = String::with_capacity(selectors.len());
+    rewrite(&mut Parser::new(selectors), url_data, &mut out);
+    out
 }
 
 /// <https://html.spec.whatwg.org/multipage/#cors-settings-attribute>

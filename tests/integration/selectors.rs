@@ -53,7 +53,6 @@ fn pseudo_elements_and_unsupported_pseudo_classes_never_match() {
 }
 
 #[test]
-#[ignore = "Servo throws a SyntaxError on these, Chrome accepts them"]
 fn selectors_chrome_accepts_never_match() {
     let selectors = [
         "p::first-line",
@@ -63,12 +62,28 @@ fn selectors_chrome_accepts_never_match() {
         "::cue-region",
         ":-webkit-autofill",
         "p:not(:-webkit-autofill)",
+        "p:is([title=':-webkit-autofill'], :-webkit-autofill)",
+        "::cue-region(#r)",
     ];
-    assert_eq!(counts(&selectors), ["0", "0", "0", "0", "0", "0", "2"]);
+    assert_eq!(
+        counts(&selectors),
+        ["0", "0", "0", "0", "0", "0", "2", "0", "0"]
+    );
 }
 
 #[test]
-#[ignore = "Servo throws a SyntaxError on :dir(), Chrome matches it"]
+fn malformed_chrome_only_selectors_still_throw() {
+    let selectors = [
+        ":-webkit-autofill(",
+        "p::first-line(",
+        "::cue()",
+        "::cue(!!)",
+    ];
+    assert_eq!(counts(&selectors), ["SyntaxError"; 4]);
+}
+
+#[test]
+#[ignore = "Servo throws a SyntaxError on :dir(): parsing it needs a stylo patch"]
 fn dir_follows_the_dir_attributes() {
     let selectors = [
         "#root :dir(ltr)",
