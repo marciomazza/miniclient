@@ -32,6 +32,23 @@ const UNSCALED_TESTS: &[(&str, &str, &str)] = &[
         "hx-swap modifiers",
         "main swap with delay respects blocking behavior",
     ),
+    // Check a delayed or throttled trigger after a fixed wait; scaling shrinks the margin
+    // between the two timers to a few milliseconds, which a busy CPU outlasts.
+    (
+        "__initializeTriggers",
+        "__initializeTriggers unit tests",
+        "delay modifier delays execution",
+    ),
+    (
+        "__initializeTriggers",
+        "__initializeTriggers unit tests",
+        "delay modifier resets on subsequent triggers",
+    ),
+    (
+        "__initializeTriggers",
+        "__initializeTriggers unit tests",
+        "throttle modifier limits execution frequency",
+    ),
     // Count timer ticks in a window, so scaling shrinks the margin a busy CPU must fit in.
     (
         "__initializeTriggers",
