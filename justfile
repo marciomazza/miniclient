@@ -17,25 +17,12 @@ test: test-rust test-py
 notice:
     UPDATE_NOTICE=1 cargo nextest run --test integration third_party_notice::
 
-# Git metadata lives in .servo-git so jj can track files in servo/; existing files win.
 # Flat checkout of servo.rev into servo/, never overwriting files already there.
 servo-setup:
     #!/usr/bin/env bash
     set -euo pipefail
-    [ ! -e .servo-git ] || { echo ".servo-git already exists" >&2; exit 1; }
     [ -n "$(jj log --no-graph -r '@ & empty()' -T change_id)" ] || { echo "run jj new first: @ must be empty" >&2; exit 1; }
-    mkdir -p servo
-    export GIT_DIR=.servo-git
-    git init -q
-    git config core.bare false
-    git config core.worktree ../servo
-    git remote add origin https://github.com/servo/servo.git
-    git fetch -q --depth 1 origin "$(cat servo.rev)"
-    git update-ref --no-deref HEAD FETCH_HEAD
-    git read-tree HEAD
-    # Exits non-zero when it skips existing files, so check for missing ones instead.
-    git checkout-index -a -q || true
-    [ -z "$(git ls-files --deleted)" ] || { echo "checkout left files missing" >&2; exit 1; }
+    bash scripts/fetch-servo.sh
     jj bookmark set servo-baseline -r @
     jj config set --repo git.private-commits 'bookmarks(exact:"servo-baseline")'
     jj new --quiet
