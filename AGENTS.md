@@ -66,10 +66,15 @@ page in one of three ways:
   the reads `text`, `html`, `inner_html`, `tag_name`, `parent` and `attr`. It is one of Servo's
   WebDriver commands where that means the same, else a `MiniScriptCommand`, which mini's Servo
   patch adds in `servo/components/shared/embedder/mini.rs`.
-- JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: `Wait::None` for reads,
-  `Wait::Promise` for the public `eval()`, `Wait::Settle` for anything that changes the page.
+- JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: `Wait::Promise` for the
+  public `eval()`, `Wait::Settle` for `select_option`, `trigger` and `request_submit`.
 - Trusted user input (`click`, `fill`, `type`) sent through Servo's embedder input API, with
-  `send_act`.
+  `send_act`. `MiniScriptCommand`s do what surrounds the events: the point of the click, the
+  checks, focus and selection of `fill` and `type`, the blur that ends a `fill`. One that reads
+  layout first restyles the document, as Servo does not invalidate `:has()`.
+
+Every method that changes the page then waits for it to settle, probing `__mini.busy` in
+JavaScript.
 
 For naming and quoting conventions in these JS eval strings, see
 [docs/coding-standards.md](docs/coding-standards.md).

@@ -161,10 +161,12 @@ enum Command {
 pub(crate) enum Action {
     /// Move the mouse to the element's center, then press and release the primary button.
     Click,
-    /// Insert the text at the focused element's selection in one go, as an IME commit does;
-    /// empty text presses Delete instead, clearing the selection.
-    InsertText(String),
-    /// Press and release a key for each character of the text, at the focused element.
+    /// Type the text over the element's own, in one go as an IME commit does, then take the
+    /// focus away, which commits the change; empty text presses Delete instead. A date, a
+    /// color and the like take no typing, so get the value set at once.
+    Fill(String),
+    /// Focus the element, then press and release a key for each character of the text. An
+    /// `<input>` not focused yet gets the text at its start.
     Type(String),
 }
 
@@ -424,6 +426,10 @@ pub(crate) fn syntax_error(message: String) -> EvalError {
 #[cfg(test)]
 pub(crate) static EVALUATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+
+/// How many of those were settle probes, which every method that changes the page sends.
+#[cfg(test)]
+pub(crate) static PROBES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 async fn handle(command: Command) {
     match command {
@@ -794,6 +800,8 @@ impl View {
         let mut fresh = true;
         poll_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
+            #[cfg(test)]
+            PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let busy = self
                 .evaluate(&format!("globalThis.__mini ? __mini.busy({fresh}) : 0"))
                 .await?;
@@ -931,45 +939,54 @@ impl View {
         .map_err(|error| refusal(error, Some(&element)))
     }
 
+    /// What the mini script command `command` builds answers for the element with WebDriver id
+    /// `element`.
+    async fn element_command<T>(
+        &self,
+        element: &str,
+        command: impl Fn(String, GenericSender<Result<T, ErrorStatus>>) -> MiniScriptCommand,
+    ) -> Result<T, EvalError>
+    where
+        T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static,
+    {
+        self.script_command(|reply| {
+            self.webview
+                .run_mini_script_command(command(element.to_owned(), reply))
+        })
+        .await?
+        .map_err(|error| refusal(error, Some(element)))
+    }
+
     /// What `getAttribute(name)` answers on the element with WebDriver id `element`. WebDriver's
     /// own command answers "true" for a boolean attribute instead.
     async fn attribute(&self, element: String, name: String) -> Result<Option<String>, EvalError> {
-        self.script_command(|reply| {
-            self.webview
-                .run_mini_script_command(MiniScriptCommand::GetAttribute {
-                    element: element.clone(),
-                    name: name.clone(),
-                    reply,
-                })
+        self.element_command(&element, |element, reply| MiniScriptCommand::GetAttribute {
+            element,
+            name: name.clone(),
+            reply,
         })
-        .await?
-        .map_err(|error| refusal(error, Some(&element)))
+        .await
     }
 
-    /// Delivers `action` to the element with WebDriver id `element`, straight to it without hit
-    /// testing, and waits for the page to settle.
+    /// Fails if the element with WebDriver id `element` is no longer in the page's document.
+    async fn expect_attached(&self, element: &str) -> Result<(), EvalError> {
+        self.attribute(element.into(), String::new())
+            .await
+            .map(drop)
+    }
+
+    /// Delivers `action` to the element with WebDriver id `element`, its input events straight
+    /// to it without hit testing, and waits for the page to settle.
     async fn act(&self, element: String, action: Action) -> EvalOutcome {
-        let script = format!(
-            "(() => {{
-              const box = window.webdriverElement({})?.getBoundingClientRect();
-              return box ? [box.x + box.width / 2, box.y + box.height / 2] : null;
-            }})()",
-            json(&element)
-        );
-        let center = self.evaluate(&script).await?;
-        // `webdriverElement` answers null for an element no longer in the document.
-        if center == JSValue::Null {
-            return Err(not_found(&element));
-        }
-        let JSValue::Array(center) = center else {
-            return Err(EvalError::Other(format!("unexpected center {center:?}")));
-        };
-        let [JSValue::Number(x), JSValue::Number(y)] = center.as_slice() else {
-            return Err(EvalError::Other(format!("unexpected center {center:?}")));
-        };
-        let point = WebViewPoint::Page(euclid::Point2D::new(*x as f32, *y as f32));
-        let events = match action {
+        match action {
             Action::Click => {
+                let (x, y) = self
+                    .element_command(&element, |element, reply| MiniScriptCommand::GetCenter {
+                        element,
+                        reply,
+                    })
+                    .await?;
+                let point = WebViewPoint::Page(euclid::Point2D::new(x, y));
                 let button = |action| {
                     InputEvent::MouseButton(MouseButtonEvent::new(
                         action,
@@ -977,23 +994,70 @@ impl View {
                         point,
                     ))
                 };
-                vec![
+                let events = vec![
                     InputEvent::MouseMove(MouseMoveEvent::new(point)),
                     button(MouseButtonAction::Down),
                     button(MouseButtonAction::Up),
-                ]
+                ];
+                self.input(events, &element).await?;
             }
-            Action::InsertText(text) if text.is_empty() => keys(DELETE_KEY),
-            Action::InsertText(text) => vec![InputEvent::Ime(ImeEvent::Commit(text))],
-            Action::Type(text) => keys(&text),
-        };
-        // One at a time, as a user's presses come apart: the page runs the tasks one queues,
-        // such as the `input` a key press fires, before the next arrives.
-        for event in events {
-            self.send_input(vec![event], &element).await?;
+            Action::Fill(value) => {
+                let typing = self
+                    .element_command(&element, |element, reply| MiniScriptCommand::PrepareFill {
+                        element,
+                        value: value.clone(),
+                        reply,
+                    })
+                    .await?
+                    .map_err(|message| js_error("Error", message))?;
+                self.settle().await?;
+                if typing {
+                    // The settle may have taken the element away.
+                    self.expect_attached(&element).await?;
+                    let events = match value.is_empty() {
+                        true => keys(DELETE_KEY),
+                        false => vec![InputEvent::Ime(ImeEvent::Commit(value))],
+                    };
+                    self.input(events, &element).await?;
+                    let blurred = self
+                        .script_command(|reply| {
+                            self.webview
+                                .run_mini_script_command(MiniScriptCommand::Blur {
+                                    element: element.clone(),
+                                    reply,
+                                })
+                        })
+                        .await?;
+                    match blurred {
+                        // A handler may have replaced the element, which then has nothing to
+                        // commit.
+                        Ok(())
+                        | Err(ErrorStatus::NoSuchElement | ErrorStatus::StaleElementReference) => {}
+                        Err(error) => return Err(refusal(error, None)),
+                    }
+                    self.settle().await?;
+                }
+            }
+            Action::Type(text) => {
+                self.element_command(&element, |element, reply| MiniScriptCommand::FocusAtStart {
+                    element,
+                    reply,
+                })
+                .await?;
+                self.input(keys(&text), &element).await?;
+            }
         }
-        self.settle().await?;
         Ok(None)
+    }
+
+    /// Sends `events` to the element with WebDriver id `target` and waits for the page to settle.
+    /// One at a time, as a user's presses come apart: the page runs the tasks one queues, such
+    /// as the `input` a key press fires, before the next arrives.
+    async fn input(&self, events: Vec<InputEvent>, target: &str) -> Result<(), EvalError> {
+        for event in events {
+            self.send_input(vec![event], target).await?;
+        }
+        self.settle().await
     }
 
     /// Sends `events` to the element with WebDriver id `target` and waits until Servo has

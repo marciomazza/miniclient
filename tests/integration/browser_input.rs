@@ -218,6 +218,175 @@ async fn click_on_a_removed_element_fails() {
     assert!(target.click().await.is_err());
 }
 
+const REVEALED_BY_HAS_HTML: &str = "<style>
+      #target { display: none }
+      div:has(.on) #target { display: block; margin: 50px }
+    </style>
+    <div><span id='flag'></span><input id='target'></div>";
+
+/// Turns on the `:has()` rule that shows `#target`, whose hidden style a click has computed, with
+/// no eval after it to refresh the style.
+async fn reveal_target(page: &Page) {
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.click().await.unwrap();
+    page.eval(
+        "document.querySelector('#flag').className = 'on'; void 0".into(),
+        Wait::None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn click_lands_inside_an_element_a_has_rule_just_revealed() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, REVEALED_BY_HAS_HTML).await;
+    page.eval(
+        "document.querySelector('#target')
+           .addEventListener('click', e => window.at = [e.clientX, e.clientY]); void 0"
+            .into(),
+        Wait::None,
+    )
+    .await
+    .unwrap();
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    reveal_target(&page).await;
+
+    target.click().await.unwrap();
+
+    // An element with no box is clicked at the viewport's corner.
+    let (x, y): (f64, f64) = eval(&page, "at").await;
+    assert!(x > 50.0 && y > 50.0, "clicked at {x}, {y}");
+}
+
+#[tokio::test]
+async fn fill_types_into_an_element_a_has_rule_just_revealed() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, REVEALED_BY_HAS_HTML).await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    reveal_target(&page).await;
+
+    target.fill("new").await.unwrap();
+
+    let value: String = eval(&page, "document.querySelector('#target').value").await;
+    assert_eq!(value, "new");
+}
+
+#[tokio::test]
+async fn type_and_a_date_fill_focus_an_element_a_has_rule_just_revealed() {
+    let mock = MockFetchBackend::new();
+    let date_html = REVEALED_BY_HAS_HTML.replace("<input ", "<input type='date' ");
+    for (html, value) in [(REVEALED_BY_HAS_HTML, "new"), (&date_html, "2026-12-11")] {
+        let page = page_with(&mock, html).await;
+        let target = page.find("#target", None).await.unwrap().unwrap();
+        reveal_target(&page).await;
+
+        if html == REVEALED_BY_HAS_HTML {
+            target.r#type(value).await.unwrap();
+        } else {
+            target.fill(value).await.unwrap();
+        }
+
+        let seen: (String, String) = eval(
+            &page,
+            "[document.activeElement.id, document.querySelector('#target').value]",
+        )
+        .await;
+        assert_eq!(seen, ("target".into(), value.into()), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn fill_trims_the_white_space_a_script_trims() {
+    let mock = MockFetchBackend::new();
+    let html = "<input id='number' type='number'><input id='date' type='date'>";
+    let page = page_with(&mock, html).await;
+    let number = page.find("#number", None).await.unwrap().unwrap();
+    let date = page.find("#date", None).await.unwrap().unwrap();
+
+    // U+FEFF is white space to JavaScript, and U+0085 is not.
+    number.fill("\u{FEFF}12").await.unwrap();
+    date.fill("\u{FEFF}2026-12-11").await.unwrap();
+    let value: String = eval(&page, "document.querySelector('#date').value").await;
+    assert_eq!(value, "2026-12-11");
+    let (_, message, _) = js_error(number.fill("\u{85}12").await.map(|()| None));
+    assert_eq!(message, "Cannot type text into input[type=number]");
+    let (_, message, _) = js_error(date.fill("\u{85}2026-12-12").await.map(|()| None));
+    assert_eq!(message, "Malformed value");
+}
+
+#[tokio::test]
+async fn fill_rejects_an_element_with_no_box() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target' style='display: none'>").await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    let (name, message, _) = js_error(target.fill("x").await.map(|()| None));
+    assert_eq!(
+        (name.as_str(), message.as_str()),
+        ("Error", "Element is not visible")
+    );
+}
+
+#[tokio::test]
+async fn fill_rejects_text_in_a_number_input() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target' type='number'>").await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+
+    for text in ["abc", "1e", "0x", "Infinity2", "inf", "nan"] {
+        let (_, message, _) = js_error(target.fill(text).await.map(|()| None));
+        assert_eq!(
+            message, "Cannot type text into input[type=number]",
+            "{text}"
+        );
+    }
+    for number in [" 12.5 ", "-1e3", ".5", "0x1F", "-Infinity"] {
+        target.fill(number).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn fill_on_a_removed_element_fails() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(&mock, "<input id='target'>").await;
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.eval("this.remove()").await.unwrap();
+
+    let (_, message, _) = js_error(target.fill("x").await.map(|()| None));
+    assert!(message.starts_with("Element not found"), "{message}");
+    let (_, message, _) = js_error(target.r#type("x").await.map(|()| None));
+    assert!(message.starts_with("Element not found"), "{message}");
+}
+
+#[tokio::test]
+async fn click_on_a_scrolled_page_lands_on_the_element() {
+    let mock = MockFetchBackend::new();
+    let page = page_with(
+        &mock,
+        "<div style='height: 3000px'></div><button id='target'>Go</button>",
+    )
+    .await;
+    page.eval(
+        "scrollTo(0, 2500);
+         document.querySelector('#target').addEventListener('click', e =>
+           window.hit = [document.elementFromPoint(e.clientX, e.clientY).id, scrollY]);
+         void 0"
+            .into(),
+        Wait::None,
+    )
+    .await
+    .unwrap();
+
+    let target = page.find("#target", None).await.unwrap().unwrap();
+    target.click().await.unwrap();
+
+    let hit: (String, f64) = eval(&page, "hit").await;
+    assert_eq!(hit.0, "target");
+    assert!(hit.1 > 0.0, "the page did not scroll");
+}
+
 fn trusted(types: &[&str]) -> Vec<String> {
     types.iter().map(|t| format!("{t}:true")).collect()
 }
@@ -390,7 +559,8 @@ async fn fill_rejects_what_takes_no_text() {
     let page = page_with(
         &mock,
         "<input id='box' type='checkbox'><select id='pick'><option>a</option></select>
-         <input id='off' disabled>",
+         <input id='off' disabled>
+         <fieldset disabled><input id='fenced'><textarea id='fenced-area'></textarea></fieldset>",
     )
     .await;
 
@@ -398,6 +568,8 @@ async fn fill_rejects_what_takes_no_text() {
         ("#box", r#"Input of type "checkbox" cannot be filled"#),
         ("#pick", "Element is not an <input> or <textarea> element"),
         ("#off", "Element is not editable"),
+        ("#fenced", "Element is not editable"),
+        ("#fenced-area", "Element is not editable"),
     ] {
         let target = page.find(selector, None).await.unwrap().unwrap();
         let (_, message, _) = js_error(target.fill("x").await.map(|()| None));

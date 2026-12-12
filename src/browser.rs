@@ -57,16 +57,6 @@ async fn find_all(
     Ok(ids.into_iter().map(|id| Element::new(*view, id)).collect())
 }
 
-// The caret an input keeps from earlier edits differs between engines, so typing into one not
-// focused yet starts from a known place.
-const FOCUS_AT_START_JS: &str = "
-    const focused = this.getRootNode().activeElement === this;
-    this.focus();
-    if (!focused && this.localName === 'input') {
-      // Inputs without a text selection, like email or number, throw here.
-      try { this.setSelectionRange(0, 0); } catch {}
-    }";
-
 /// [`Wait::None`] backs the read-only queries, [`Wait::Promise`] the generic `eval` escape
 /// hatches, and [`Wait::Settle`] every mutation and navigation.
 async fn eval(view: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome {
@@ -114,37 +104,6 @@ fn dispatch_js(handle: &str, event: &str, event_init_js: &str, js: &str) -> Stri
         event = json_str(event),
     )
 }
-
-/// Readies `this` for `fill(value)`, answering whether the value still has to be typed in:
-/// a text control is left focused with its text selected; a date, color and the like are
-/// set at once, as they take no typing.
-const FILL_JS: &str = r#"function (value) {
-  const settable = ['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'];
-  const typeable = ['text', 'email', 'number', 'password', 'search', 'tel', 'url'];
-  const isInput = this.tagName === 'INPUT';
-  if (!isInput && this.tagName !== 'TEXTAREA')
-    throw new Error('Element is not an <input> or <textarea> element');
-  if (isInput && settable.includes(this.type)) {
-    value = value.trim();
-    this.focus();
-    this.value = value;
-    if (this.value !== value) throw new Error('Malformed value');
-    this.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
-    this.dispatchEvent(new Event('change', {bubbles: true}));
-    return false;
-  }
-  if (isInput && !typeable.includes(this.type))
-    throw new Error(`Input of type "${this.type}" cannot be filled`);
-  if (isInput && this.type === 'number' && isNaN(Number(value.trim())))
-    throw new Error('Cannot type text into input[type=number]');
-  if (this.disabled || this.readOnly) throw new Error('Element is not editable');
-  // The engine edits only a rendered control.
-  if (!this.getClientRects().length) throw new Error('Element is not visible');
-  this.focus();
-  if (isInput) this.select();
-  else this.setSelectionRange(0, this.value.length);
-  return true;
-}"#;
 
 /// The events are dispatched, not trusted: Servo fires trusted ones only from its own select
 /// popup, which the embedder would have to open and answer.
@@ -346,13 +305,8 @@ impl Element {
         Self { handle, view }
     }
 
-    async fn read(&self, code: &str) -> EvalOutcome {
-        eval(&self.view, element_js(&self.handle, code), Wait::None).await
-    }
-
     /// Generic escape-hatch eval, `this` bound to this element -- backs the Python facade's
-    /// `Element.eval()`. Unlike [`read`](Self::read), waits for a returned promise, but not for
-    /// the event loop to drain.
+    /// `Element.eval()`. Waits for a returned promise, but not for the event loop to drain.
     pub async fn eval(&self, code: &str) -> EvalOutcome {
         eval(&self.view, element_js(&self.handle, code), Wait::Promise).await
     }
@@ -451,15 +405,7 @@ impl Element {
     /// the selected text with trusted events, then the blur makes the engine fire `change`;
     /// a date, color and the like take no typing, so get the value set at once.
     pub async fn fill(&self, value: &str) -> Result<(), EvalError> {
-        let js = format!("({FILL_JS}).call(this, {})", json_str(value));
-        let needs_input: bool =
-            decode(eval(&self.view, element_js(&self.handle, &js), Wait::Settle).await?)?;
-        if needs_input {
-            self.act(runtime::Action::InsertText(value.into())).await?;
-            // A handler may have replaced the element, which then has nothing to commit.
-            let blur_js = format!("__mini.deref({})?.blur()", json_str(&self.handle));
-            eval(&self.view, blur_js, Wait::Settle).await?;
-        }
+        self.act(runtime::Action::Fill(value.into())).await?;
         slowmo().await
     }
 
@@ -467,7 +413,6 @@ impl Element {
     /// and wait for the page to settle. Characters with no key of their own go in as an IME
     /// composition. An `<input>` not focused yet gets the text at its start, as in Playwright.
     pub async fn r#type(&self, value: &str) -> Result<(), EvalError> {
-        self.read(FOCUS_AT_START_JS).await?;
         self.act(runtime::Action::Type(value.into())).await?;
         slowmo().await
     }
@@ -516,9 +461,9 @@ mod tests {
 
     use std::sync::atomic::Ordering;
 
-    use super::{Browser, Page};
+    use super::{Browser, JSValue, Page};
     use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
-    use crate::runtime::{EVALUATIONS, Wait};
+    use crate::runtime::{EVALUATIONS, PROBES, Wait};
 
     /// Answers every request with an empty HTML document.
     struct Empty;
@@ -646,6 +591,40 @@ mod tests {
         assert_eq!(d.find_all("p", Some("b")).await.unwrap().len(), 1);
 
         assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
+    }
+
+    /// How many scripts were sent to pages, settle probes aside.
+    fn scripts_sent() -> usize {
+        EVALUATIONS.load(Ordering::Relaxed) - PROBES.load(Ordering::Relaxed)
+    }
+
+    #[tokio::test]
+    async fn click_fill_and_type_send_no_javascript_but_settle_probes() {
+        let page = empty_page().await;
+        page.eval(
+            r#"document.body.innerHTML =
+                 '<button>go</button><input id="text"><input id="date" type="date">';"#
+                .into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
+        let button = page.find("button", None).await.unwrap().unwrap();
+        let text = page.find("#text", None).await.unwrap().unwrap();
+        let date = page.find("#date", None).await.unwrap().unwrap();
+        let sent = scripts_sent();
+
+        button.click().await.unwrap();
+        text.fill("bc").await.unwrap();
+        date.fill("2026-12-11").await.unwrap();
+        text.r#type("a").await.unwrap();
+
+        assert_eq!(scripts_sent(), sent);
+        assert!(PROBES.load(Ordering::Relaxed) > 0);
+        assert_eq!(
+            text.property("value").await.unwrap(),
+            JSValue::String("abc".into())
+        );
     }
 
     #[tokio::test]
