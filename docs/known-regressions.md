@@ -36,5 +36,8 @@ see, each with its cause.
 
 - **Some web-platform-tests Servo fails pass in Chrome**: fetch and CORS edge cases, URL parsing
   through `<a>` and events forwarded from `<body>`. Cause: gaps in Servo itself, not in mini.
+- **`querySelector(All)`, `matches` and `closest` throw `SyntaxError` on `:dir()`**, which
+  Chrome matches against the `dir` attributes; in a stylesheet the rule is dropped. Cause:
+  Servo's style engine does not parse `:dir()` yet.
 - **Settle does not wait for an iframe's requests or timers**, and `find()` does not look
   inside iframes. Cause: mini asks only the top-level document.
