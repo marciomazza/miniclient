@@ -470,6 +470,12 @@ pub(crate) fn syntax_error(message: String) -> EvalError {
 #[cfg(test)]
 pub(crate) static SCRIPTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Gives headless pages the input timing of a headed one, which tests cannot open. Never set
+/// back: it holds with a process per test, as in nextest.
+#[cfg(test)]
+pub(crate) static HEADED_INPUT_TIMING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The one place that sends a page a script, so that [`SCRIPTS`] misses none.
 fn evaluate_javascript(
     webview: &WebView,
@@ -740,7 +746,7 @@ async fn open_view(
     let view = Rc::new(View {
         webview,
         delegate,
-        _window: window,
+        window,
         context: Cell::new(context),
         data_threads,
     });
@@ -758,7 +764,7 @@ struct View {
     webview: WebView,
     delegate: Rc<Delegate>,
     /// Kept by the view, not its delegate, which Servo may hold on to after the page closes.
-    _window: Option<PageWindow>,
+    window: Option<PageWindow>,
     /// The context that closes this view with it; a view with data threads of its own has none.
     context: Cell<Option<ContextId>>,
     data_threads: Arc<DataThreads>,
@@ -1223,14 +1229,27 @@ impl View {
         self.settle().await
     }
 
+    /// Whether Servo handles the page's input at once rather than at its next rendering
+    /// opportunity: a headed page keeps a browser's timing, to be followed by eye.
+    fn immediate_input(&self) -> bool {
+        #[cfg(test)]
+        if HEADED_INPUT_TIMING.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        self.window.is_none()
+    }
+
     /// Sends `events` to the element with WebDriver id `target` and waits until Servo has
     /// handled them all.
     async fn send_input(&self, events: Vec<InputEvent>, target: &str) -> Result<(), EvalError> {
         let ids: Vec<InputEventId> = events
             .into_iter()
             .map(|event| {
-                self.webview
-                    .notify_input_event_on_element(event, target.to_owned())
+                self.webview.notify_input_event_on_element(
+                    event,
+                    target.to_owned(),
+                    self.immediate_input(),
+                )
             })
             .collect();
         let outcome = poll_until("the page never handled the input", async || {

@@ -561,6 +561,47 @@ mod tests {
         }
     }
 
+    /// The fastest of nine clicks on the button of a page with nothing else to do: a loaded
+    /// machine only adds time, while a click held for rendering opportunities is never fast.
+    async fn fastest_click() -> std::time::Duration {
+        let page = empty_page().await;
+        page.eval(
+            "document.body.innerHTML = '<button>b</button>';".into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
+        let button = page.find("button", None).await.unwrap().unwrap();
+        let mut fastest = std::time::Duration::MAX;
+        for _ in 0..9 {
+            let started = std::time::Instant::now();
+            button.click().await.unwrap();
+            fastest = fastest.min(started.elapsed());
+        }
+        fastest
+    }
+
+    // Servo would hold each of the click's three events for its next rendering opportunity,
+    // 20 ms apart, as mini sends them one at a time.
+    #[tokio::test]
+    async fn a_headless_click_does_not_wait_for_rendering_opportunities() {
+        let fastest = fastest_click().await;
+        assert!(
+            fastest < std::time::Duration::from_millis(20),
+            "{fastest:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_headed_click_keeps_a_browsers_timing() {
+        crate::runtime::HEADED_INPUT_TIMING.store(true, std::sync::atomic::Ordering::Relaxed);
+        let fastest = fastest_click().await;
+        assert!(
+            fastest >= std::time::Duration::from_millis(20),
+            "{fastest:?}"
+        );
+    }
+
     #[tokio::test]
     async fn find_locates_an_element_and_reads_it_back() {
         let page = empty_page().await;

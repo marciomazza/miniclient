@@ -324,3 +324,7 @@ The windows only show the page: input goes to it from the test, never from them.
 `Browser` created on the main thread, which serves their events while its event loop runs, as
 pytest does with `-n0` and in each `pytest-xdist` worker. With `MINI_HEADED`, `preboot` is off, so
 no blank window waits for the next page.
+
+A headed page keeps a browser's timing: it handles each input event at its next rendering
+opportunity, up to 20 ms later, where a headless page handles it at once. A `click()` takes up to
+60 ms more there.

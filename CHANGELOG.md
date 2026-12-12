@@ -48,7 +48,8 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
 - `Element.select_option()` picks the options of a `<select>` by value or label, as Playwright's
   does, and dispatches `input` and `change`.
 - `MINI_HEADED=1` shows each page in a window, and `MINI_SLOWMO_MS=<n>` pauses after each page
-  action, to watch a test run.
+  action, to watch a test run. A page in a window keeps a browser's input timing, while a
+  headless one handles input at once instead of at its next rendering opportunity.
 - The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
   links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
 

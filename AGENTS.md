@@ -74,9 +74,10 @@ JavaScript to the page; a method reaches it in one of three ways:
 - An action, sent with `send_act`. `click`, `fill` and `type` deliver trusted user input
   through Servo's embedder input API, and `MiniScriptCommand`s do what surrounds the events:
   the point of the click, the checks, focus and selection of `fill` and `type`, the blur that
-  ends a `fill`. `select_option`, `trigger` and `request_submit` are one `MiniScriptCommand`
-  each. One that reads layout first restyles the document, as Servo does not invalidate
-  `:has()`.
+  ends a `fill`. A headless page handles each event at once, a headed one at its next rendering
+  opportunity, as a browser does. `select_option`, `trigger` and `request_submit` are one
+  `MiniScriptCommand` each. One that reads layout first restyles the document, as Servo does
+  not invalidate `:has()`.
 - JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: the public `eval()` of a
   page or an element, with `Wait::Promise`.
 

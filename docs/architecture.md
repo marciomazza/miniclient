@@ -20,8 +20,9 @@ Behavior diverges from other browsers where:
   [Known regressions](known-regressions.md));
 - mini patches Servo, in `servo/`: the hook that hands each request to the fetch backend, the
   script commands its page and element methods run instead of JavaScript, the data threads that
-  give each context its own cookies, storage and HTTP cache, and a few fixes, each with a
-  regression test;
+  give each context its own cookies, storage and HTTP cache, the input a headless page handles
+  at once instead of at its next rendering opportunity, and a few fixes, each with a regression
+  test;
 - `mini.js`, injected into every page, wraps `fetch`, `XMLHttpRequest` and `setTimeout` to
   know when the page has settled;
 - every request goes to the fetch backend (httpx) or a `mounts` directory, never to Servo's
