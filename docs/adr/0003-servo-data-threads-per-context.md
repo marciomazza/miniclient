@@ -41,7 +41,8 @@ The trade-offs accepted with it:
 - A context costs five threads and a temporary directory while it lives. They can only go after
   the last script thread of the context has ended: a script thread runs a little longer than its
   `WebView` and panics on a closed channel.
-- What Servo routes by origin alone still crosses contexts: `storage` events and
-  `BroadcastChannel`. Service workers and Servo's multiprocess mode, both off in mini, would
+- What Servo routes by origin alone needs a check of its own in the constellation, which
+  tells the data threads of the `WebView`s apart: `storage` events, `BroadcastChannel` and
+  `SharedWorker`. Service workers and Servo's multiprocess mode, both off in mini, would
   not use the data threads of the context.
 - IndexedDB would be kept apart the same way, but stays off until a test shows it.

@@ -43,7 +43,7 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
   `new_page()` opens share cookies, web storage and HTTP cache, and no other context sees them.
   A page from `Browser.new_page()` stays alone in a context of its own. On an `AsyncBrowser` it
   is a coroutine that gives an `AsyncContext`. `storage` events and `BroadcastChannel` messages
-  still reach every context, and IndexedDB is unavailable.
+  stay in their context too. IndexedDB is unavailable.
 - `XMLHttpRequest` works, and `<script type="module">` runs as a real module.
 - `Element.select_option()` picks the options of a `<select>` by value or label, as Playwright's
   does, and dispatches `input` and `change`.

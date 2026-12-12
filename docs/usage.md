@@ -82,8 +82,8 @@ def test_two_users(browser):
 
 `close()` a context (or use it as a context manager) to close every page it opened. Left open, it
 lasts until the context object and every page it opened are gone: a page by being closed or no
-longer referenced, the context object by no longer being referenced. What contexts do not keep
-apart yet is in [Known limitations](architecture.md#known-limitations).
+longer referenced, the context object by no longer being referenced. What contexts do not cover is
+in [Known limitations](architecture.md#known-limitations).
 
 ### Async
 

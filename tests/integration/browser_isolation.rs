@@ -346,6 +346,54 @@ async fn a_shared_worker_keeps_to_the_site_data_of_its_context() {
     assert_eq!(cached_hits(&mock), 2, "the second worker has no cache yet");
 }
 
+/// Records the `storage` events of the page and what the `BroadcastChannel` "c" brings it.
+const LISTEN_JS: &str = "window.heard = [];
+addEventListener('storage', ({ key, newValue }) => heard.push(`storage ${key}=${newValue}`));
+window.channel = new BroadcastChannel('c');
+channel.addEventListener('message', ({ data }) => heard.push(`message ${data}`));";
+
+/// What `page` heard, once it heard `count` things or some time has passed.
+async fn heard(page: &Page, count: usize) -> Vec<String> {
+    let js = format!(
+        "new Promise(resolve => {{
+           const started = Date.now();
+           const check = () => heard.length >= {count} || Date.now() - started > 300
+             ? resolve([...heard].sort()) : setTimeout(check, 5);
+           check();
+         }})"
+    );
+    aeval_async(page, &js).await
+}
+
+#[tokio::test]
+async fn storage_events_and_broadcasts_reach_only_the_pages_of_their_context() {
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), false);
+    let context = browser.new_context().await.unwrap();
+    let first = context.new_page(URL).await.unwrap();
+    let same = context.new_page(URL).await.unwrap();
+    let other_context = browser.new_context().await.unwrap();
+    let other = other_context.new_page(URL).await.unwrap();
+    let alone = browser.new_page(URL).await.unwrap();
+    for page in [&first, &same, &other, &alone] {
+        arun_async(page, LISTEN_JS).await;
+    }
+    let tell =
+        |value: u8| format!("localStorage.setItem('k', '{value}'); channel.postMessage('{value}')");
+    const NOTHING: [&str; 0] = [];
+
+    arun_async(&first, &tell(1)).await;
+    assert_eq!(heard(&same, 2).await, ["message 1", "storage k=1"]);
+    assert_eq!(heard(&other, 1).await, NOTHING);
+    assert_eq!(heard(&alone, 1).await, NOTHING);
+
+    arun_async(&alone, &tell(2)).await;
+    arun_async(&other, &tell(3)).await;
+    assert_eq!(heard(&first, 1).await, NOTHING);
+    assert_eq!(heard(&same, 3).await, ["message 1", "storage k=1"]);
+    assert_eq!(heard(&other, 1).await, NOTHING);
+    assert_eq!(heard(&alone, 1).await, NOTHING);
+}
+
 /// Nothing tests that pages keep their IndexedDB databases apart, as the tests above do for
 /// cookies, web storage and the HTTP cache, so the pref that turns IndexedDB on stays off.
 #[tokio::test]
