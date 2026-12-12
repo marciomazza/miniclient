@@ -991,6 +991,15 @@ impl View {
     /// to it without hit testing, and waits for the page to settle. Answers the values
     /// `Action::SelectOptions` selected, and nothing for any other action.
     async fn act(&self, element: String, action: Action) -> Result<Vec<String>, EvalError> {
+        let outcome = self.deliver(element, action).await;
+        // An action may change the page before it is refused: a fill focuses the element first.
+        if matches!(outcome, Err(EvalError::Js(_))) {
+            self.settle().await?;
+        }
+        outcome
+    }
+
+    async fn deliver(&self, element: String, action: Action) -> Result<Vec<String>, EvalError> {
         let refused = |message| js_error("Error", message);
         let thrown = |thrown: Thrown| {
             EvalError::Js(Box::new(JsError {

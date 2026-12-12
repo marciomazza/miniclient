@@ -554,6 +554,20 @@ async fn fill_rejects_a_malformed_color() {
 }
 
 #[tokio::test]
+async fn an_action_the_page_refuses_still_waits_for_the_page_to_settle() {
+    let mock = MockFetchBackend::new();
+    let html = r#"<input id='target' type='color'
+                    onfocus="setTimeout(() => this.dataset.settled = 1, 100)">"#;
+    let page = page_with(&mock, html).await;
+    let target = page.find("#target", None).await.unwrap().unwrap();
+
+    let (_, message, _) = js_error(target.fill("blue").await.map(|()| None));
+
+    assert_eq!(message, "Malformed value");
+    assert_eq!(target.attr("data-settled").await.unwrap(), Some("1".into()));
+}
+
+#[tokio::test]
 async fn fill_rejects_what_takes_no_text() {
     let mock = MockFetchBackend::new();
     let page = page_with(
