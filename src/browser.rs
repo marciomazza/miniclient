@@ -6,14 +6,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use servo::JSValue;
 use tokio::sync::oneshot;
 
 use crate::headed;
 use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
-
-/// `[__mini.ref(el), el.tagName]`, or `[null, null]` when nothing matched -- the wire shape
-/// `find`/`parent`'s JS hands back.
-type MatchJs = (Option<i64>, Option<String>);
 
 /// Decodes the JSON text an eval outcome carries into `T` -- `None` (JS `null`/`undefined`)
 /// decodes the same as a JSON `null` would.
@@ -26,49 +23,80 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
 }
 
-fn json_opt_str(s: Option<&str>) -> String {
-    s.map_or_else(|| "null".to_string(), json_str)
-}
-
-/// Wraps `code` in a strict-mode function bound to the deref'd element as `this`, throwing if
-/// the element's gone (removed from the DOM, or GC'd). Binding a custom `this` requires a
-/// function, so declarations inside never reach `globalThis` regardless -- unlike the
+/// Wraps `code` in a strict-mode function bound to the element as `this`, throwing if the
+/// element's gone (removed from the DOM, or of an earlier document). Binding a custom `this`
+/// requires a function, so declarations inside never reach `globalThis` regardless -- unlike the
 /// top-level scripts [`eval`] runs directly against `globalThis` with no wrapper
 /// at all. Strict mode adds one more difference from that unwrapped case: an undeclared
 /// assignment throws instead of silently creating a global.
-fn element_js(handle: i64, code: &str) -> String {
+fn element_js(handle: &str, code: &str) -> String {
     format!(
-        "(function () {{\n  'use strict';\n  if (!this) throw new Error('Element not found (handle {handle})');\n  return eval({});\n}}).call(__mini.deref({handle}));",
-        json_str(code.trim())
+        "(function () {{\n  'use strict';\n  if (!this) throw new Error('Element not found (handle {handle})');\n  return eval({});\n}}).call(window.webdriverElement({}));",
+        json_str(code.trim()),
+        json_str(handle)
     )
 }
 
-fn find_js(root_js: &str, selector: &str, text: Option<&str>) -> String {
-    format!(
-        "const text = {text};
-        const matches = Array.from({root_js}.querySelectorAll({selector}));
-        const match =
-          text === null ? matches[0] : matches.find(m => m.textContent.includes(text));
-        match ? [__mini.ref(match), match.tagName] : [null, null];",
-        text = json_opt_str(text),
-        selector = json_str(selector),
-    )
+/// The elements in the array the JS expression `found_js` answers, reached from `root`: the
+/// element `handle`, or without one the document.
+async fn elements(
+    view: &runtime::Handle,
+    handle: Option<&str>,
+    found_js: &str,
+) -> Result<Vec<Element>, EvalError> {
+    let root_js = handle.map_or_else(
+        || "document".to_string(),
+        |handle| format!("window.webdriverElement({})", json_str(handle)),
+    );
+    // The elements cross as their WebDriver ids, which only the completion value itself can
+    // carry, so a missing root and a selector error take its other shapes.
+    let js = format!(
+        "(() => {{
+          const root = {root_js};
+          if (!root) return null;
+          try {{ return {found_js}; }} catch (error) {{ return error.message; }}
+        }})()"
+    );
+    let found = view
+        .send_evaluate(js)
+        .await
+        .unwrap_or_else(|_| Err(closed()))?;
+    match found {
+        JSValue::Null => Err(runtime::not_found(handle.unwrap_or_default())),
+        JSValue::String(message) => Err(runtime::syntax_error(message)),
+        JSValue::Array(found) => found
+            .into_iter()
+            .map(|found| match found {
+                JSValue::Element(id) => Ok(Element::new(*view, id)),
+                other => Err(EvalError::Other(format!("unexpected element {other:?}"))),
+            })
+            .collect(),
+        other => Err(EvalError::Other(format!("unexpected elements {other:?}"))),
+    }
 }
 
-fn find_all_js(root_js: &str, selector: &str, text: Option<&str>) -> String {
-    format!(
-        "const text = {text};
-        Array.from({root_js}.querySelectorAll({selector}))
-          .filter(m => text === null || m.textContent.includes(text))
-          .map(m => [__mini.ref(m), m.tagName]);",
-        text = json_opt_str(text),
-        selector = json_str(selector),
-    )
+/// Every element matching `selector` under the element `root`, or without one in the document,
+/// whose `textContent` contains `text` when given.
+async fn find_all(
+    view: &runtime::Handle,
+    root: Option<&str>,
+    selector: &str,
+    text: Option<&str>,
+) -> Result<Vec<Element>, EvalError> {
+    let Some(text) = text else {
+        let ids = view
+            .send_find(root.map(String::from), selector.into())
+            .await
+            .unwrap_or_else(|_| Err(closed()))?;
+        return Ok(ids.into_iter().map(|id| Element::new(*view, id)).collect());
+    };
+    let found_js = format!(
+        "Array.from(root.querySelectorAll({})).filter(m => m.textContent.includes({}))",
+        json_str(selector),
+        json_str(text)
+    );
+    elements(view, root, &found_js).await
 }
-
-const PARENT_JS: &str = "
-    const p = this.parentElement;
-    p ? [__mini.ref(p), p.tagName] : [null, null];";
 
 // The caret an input keeps from earlier edits differs between engines, so typing into one not
 // focused yet starts from a known place.
@@ -79,14 +107,6 @@ const FOCUS_AT_START_JS: &str = "
       // Inputs without a text selection, like email or number, throw here.
       try { this.setSelectionRange(0, 0); } catch {}
     }";
-
-/// Wraps `code` in an IIFE so its own `const`/`let` locals don't collide with a later,
-/// separate top-level eval declaring the same names in the same global lexical scope --
-/// purely an implementation detail of the query JS below, unrelated to the public `eval()`
-/// methods' scoping.
-fn query_js(code: &str) -> String {
-    format!("(() => eval({}))();", json_str(code))
-}
 
 /// [`Wait::None`] backs the read-only queries, [`Wait::Promise`] the generic `eval` escape
 /// hatches, and [`Wait::Settle`] every mutation and navigation.
@@ -127,9 +147,10 @@ fn event_class(event_type: &str) -> &'static str {
 /// `handle` itself, so wrapping it in a second, redundant lookup would just risk the two
 /// disagreeing if the element is removed between them. `js`, when given, runs against the
 /// element first (used by `fill` to set the value before dispatching).
-fn dispatch_js(handle: i64, event: &str, event_init_js: &str, js: &str) -> String {
+fn dispatch_js(handle: &str, event: &str, event_init_js: &str, js: &str) -> String {
     format!(
         "__mini.withElement({handle}, el => {{\n  {js};\n  el.dispatchEvent(new {event_cls}({event}, {event_init_js}));\n}});",
+        handle = json_str(handle),
         event_cls = event_class(event),
         event = json_str(event),
     )
@@ -190,29 +211,6 @@ const SELECT_OPTION_JS: &str = r#"function (wanted) {
 }"#;
 
 const DEFAULT_EVENT_INIT_JS: &str = "{bubbles: true, cancelable: true}";
-
-/// Turns a matched `(handle, tagName)` pair into an `Element`, or `None` when nothing matched --
-/// the tag name travels over the wire but isn't needed here.
-fn resolve_match(
-    view: &runtime::Handle,
-    outcome: EvalOutcome,
-) -> Result<Option<Element>, EvalError> {
-    let (handle, _tag) = decode::<MatchJs>(outcome?)?;
-    Ok(handle.map(|h| Element::new(*view, h)))
-}
-
-type MatchesJs = Vec<(i64, String)>;
-
-fn resolve_matches(
-    view: &runtime::Handle,
-    outcome: EvalOutcome,
-) -> Result<Vec<Element>, EvalError> {
-    let matches: MatchesJs = decode(outcome?)?;
-    Ok(matches
-        .into_iter()
-        .map(|(id, _tag)| Element::new(*view, id))
-        .collect())
-}
 
 type Opening = oneshot::Receiver<Result<runtime::Handle, EvalError>>;
 
@@ -334,13 +332,8 @@ impl Page {
         selector: &str,
         text: Option<&str>,
     ) -> Result<Option<Element>, EvalError> {
-        let outcome = eval(
-            &self.view,
-            query_js(&find_js("document", selector, text)),
-            Wait::None,
-        )
-        .await;
-        resolve_match(&self.view, outcome)
+        let found = find_all(&self.view, None, selector, text).await?;
+        Ok(found.into_iter().next())
     }
 
     /// Return every element matching `selector` (optionally filtered by `text`, see [`find`]).
@@ -349,13 +342,7 @@ impl Page {
         selector: &str,
         text: Option<&str>,
     ) -> Result<Vec<Element>, EvalError> {
-        let outcome = eval(
-            &self.view,
-            query_js(&find_all_js("document", selector, text)),
-            Wait::None,
-        )
-        .await;
-        resolve_matches(&self.view, outcome)
+        find_all(&self.view, None, selector, text).await
     }
 
     /// Binds the global `name` to `callable`, in this document and every one that replaces it.
@@ -390,24 +377,25 @@ impl Drop for Page {
 /// Holds a copy of its page's [`runtime::Handle`], not the [`Page`] itself, so it never keeps
 /// the page open and stays usable, failing, after the page is closed or dropped.
 pub struct Element {
-    handle: i64,
+    /// The WebDriver id Servo gave the node.
+    handle: String,
     view: runtime::Handle,
 }
 
 impl Element {
-    fn new(view: runtime::Handle, handle: i64) -> Self {
+    fn new(view: runtime::Handle, handle: String) -> Self {
         Self { handle, view }
     }
 
     async fn read(&self, code: &str) -> EvalOutcome {
-        eval(&self.view, element_js(self.handle, code), Wait::None).await
+        eval(&self.view, element_js(&self.handle, code), Wait::None).await
     }
 
     /// Generic escape-hatch eval, `this` bound to this element -- backs the Python facade's
     /// `Element.eval()`. Unlike [`read`](Self::read), waits for a returned promise, but not for
     /// the event loop to drain.
     pub async fn eval(&self, code: &str) -> EvalOutcome {
-        eval(&self.view, element_js(self.handle, code), Wait::Promise).await
+        eval(&self.view, element_js(&self.handle, code), Wait::Promise).await
     }
 
     pub async fn text(&self) -> Result<String, EvalError> {
@@ -436,8 +424,9 @@ impl Element {
     /// The parent element, or `None` if it has none (e.g. the root `<html>` element, or it's
     /// been removed from the DOM).
     pub async fn parent(&self) -> Result<Option<Element>, EvalError> {
-        let (handle, _tag) = decode::<MatchJs>(self.read(PARENT_JS).await?)?;
-        Ok(handle.map(|h| Element::new(self.view, h)))
+        let found = "[root.parentElement].filter(Boolean)";
+        let parent = elements(&self.view, Some(&self.handle), found).await?;
+        Ok(parent.into_iter().next())
     }
 
     /// Like [`Page::find`], scoped to this element's descendants.
@@ -446,8 +435,8 @@ impl Element {
         selector: &str,
         text: Option<&str>,
     ) -> Result<Option<Element>, EvalError> {
-        let outcome = self.read(&find_js("this", selector, text)).await;
-        resolve_match(&self.view, outcome)
+        let found = find_all(&self.view, Some(&self.handle), selector, text).await?;
+        Ok(found.into_iter().next())
     }
 
     /// Like [`Page::find_all`], scoped to this element's descendants.
@@ -456,8 +445,7 @@ impl Element {
         selector: &str,
         text: Option<&str>,
     ) -> Result<Vec<Element>, EvalError> {
-        let outcome = self.read(&find_all_js("this", selector, text)).await;
-        resolve_matches(&self.view, outcome)
+        find_all(&self.view, Some(&self.handle), selector, text).await
     }
 
     /// Dispatch a DOM event and wait for the page to settle. `event_init` defaults to
@@ -471,7 +459,7 @@ impl Element {
             Some(init) => init.to_string(),
             None => DEFAULT_EVENT_INIT_JS.to_string(),
         };
-        let js = dispatch_js(self.handle, event, &event_init_js, "");
+        let js = dispatch_js(&self.handle, event, &event_init_js, "");
         eval(&self.view, js, Wait::Settle).await?;
         slowmo().await
     }
@@ -490,11 +478,11 @@ impl Element {
     pub async fn fill(&self, value: &str) -> Result<(), EvalError> {
         let js = format!("({FILL_JS}).call(this, {})", json_str(value));
         let needs_input: bool =
-            decode(eval(&self.view, element_js(self.handle, &js), Wait::Settle).await?)?;
+            decode(eval(&self.view, element_js(&self.handle, &js), Wait::Settle).await?)?;
         if needs_input {
             self.act(runtime::Action::InsertText(value.into())).await?;
             // A handler may have replaced the element, which then has nothing to commit.
-            let blur_js = format!("__mini.deref({})?.blur()", self.handle);
+            let blur_js = format!("__mini.deref({})?.blur()", json_str(&self.handle));
             eval(&self.view, blur_js, Wait::Settle).await?;
         }
         slowmo().await
@@ -517,14 +505,15 @@ impl Element {
             "({SELECT_OPTION_JS}).call(this, {})",
             serde_json::json!(values)
         );
-        let selected = decode(eval(&self.view, element_js(self.handle, &js), Wait::Settle).await?)?;
+        let selected =
+            decode(eval(&self.view, element_js(&self.handle, &js), Wait::Settle).await?)?;
         slowmo().await?;
         Ok(selected)
     }
 
     async fn act(&self, action: runtime::Action) -> Result<(), EvalError> {
         self.view
-            .send_act(self.handle, action)
+            .send_act(self.handle.clone(), action)
             .await
             .unwrap_or_else(|_| Err(closed()))?;
         Ok(())
@@ -537,7 +526,7 @@ impl Element {
     pub async fn request_submit(&self) -> Result<(), EvalError> {
         eval(
             &self.view,
-            format!("__mini.submit({})", self.handle),
+            format!("__mini.submit({})", json_str(&self.handle)),
             Wait::Settle,
         )
         .await?;
@@ -550,9 +539,11 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    use std::sync::atomic::Ordering;
+
     use super::{Browser, Page};
     use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
-    use crate::runtime::Wait;
+    use crate::runtime::{EVALUATIONS, Wait};
 
     /// Answers every request with an empty HTML document.
     struct Empty;
@@ -622,6 +613,25 @@ mod tests {
         assert_eq!(p.attr("missing").await.unwrap(), None);
 
         assert!(page.find("#nope", None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn find_without_text_sends_no_javascript() {
+        let page = empty_page().await;
+        page.eval(
+            r#"document.body.innerHTML = '<div id="d"><p>a</p><p>b</p></div>';"#.into(),
+            Wait::None,
+        )
+        .await
+        .unwrap();
+        let sent = EVALUATIONS.load(Ordering::Relaxed);
+
+        let d = page.find("#d", None).await.unwrap().unwrap();
+        assert_eq!(page.find_all("p", None).await.unwrap().len(), 2);
+        assert!(d.find("p", None).await.unwrap().is_some());
+        assert_eq!(d.find_all("p", None).await.unwrap().len(), 2);
+
+        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
     }
 
     #[tokio::test]

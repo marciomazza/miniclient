@@ -4,28 +4,9 @@
     if (globalThis.__mini) return;
     const indirectEval = eval;
 
-    // Element handles: an `Element` on the Rust side names its node by one of these ids.
-    const ids = new WeakMap();
-    const refs = new Map();
-    let nextId = 1;
-    const ref = (el) => {
-        if (el == null) return null;
-        let id = ids.get(el);
-        if (id === undefined) {
-            id = nextId++;
-            ids.set(el, id);
-            refs.set(id, new WeakRef(el));
-        }
-        return id;
-    };
-    const deref = (id) => {
-        const el = refs.get(id)?.deref();
-        if (!el || !el.isConnected) {
-            refs.delete(id);
-            return null;
-        }
-        return el;
-    };
+    // An `Element` on the Rust side names its node by its WebDriver id, which answers null
+    // once the node has left the document.
+    const deref = (id) => window.webdriverElement(id);
 
     // What a settle waits for: requests in flight, including the body read (htmx swaps after
     // `await response.text()`), and short timers (htmx `delay:`, debounces). Longer timers and
@@ -276,7 +257,6 @@
 
     Object.defineProperty(globalThis, "__mini", {
         value: Object.freeze({
-            ref,
             deref,
             run,
             take,

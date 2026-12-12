@@ -3318,6 +3318,7 @@ dependencies = [
  "serde",
  "serde_json",
  "servo",
+ "servo-base",
  "tokio",
  "url",
  "winit",

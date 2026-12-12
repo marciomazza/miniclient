@@ -2,12 +2,15 @@
 //! and global-scope semantics -- driven directly by `tokio::test`, no pyo3/Python involved.
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use crate::common;
 
 use _miniclient::browser::Page;
-use _miniclient::runtime::Wait;
-use common::decode_outcome;
+use _miniclient::runtime::{EvalError, Wait};
 use common::fetch_mock::{MockFetchBackend, blank_page, open};
+use common::{decode_outcome, js_error};
 
 /// A fresh `Page` showing a document that holds `html`.
 async fn page_with(html: &str) -> Page {
@@ -209,4 +212,124 @@ async fn element_find_returns_a_form_element() {
     let d = page.find("#d", None).await.unwrap().unwrap();
     let form = d.find("form", None).await.unwrap().unwrap();
     assert_eq!(form.tag_name().await.unwrap(), "FORM");
+}
+
+fn assert_not_found<T>(outcome: Result<T, EvalError>) {
+    let (name, message, _) = js_error(outcome.map(|_| None));
+    assert_eq!(name, "Error");
+    assert!(
+        message.starts_with("Element not found (handle "),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn element_removed_from_the_document_is_not_found() {
+    let page = page_with("<div id='d'><p>hi</p></div>").await;
+    let d = page.find("#d", None).await.unwrap().unwrap();
+    page.eval("document.getElementById('d').remove()".into(), Wait::None)
+        .await
+        .unwrap();
+
+    assert_not_found(d.find("p", None).await);
+    assert_not_found(d.find_all("p", None).await);
+    assert_not_found(d.find("p", Some("hi")).await);
+    assert_not_found(d.text().await);
+    assert_not_found(d.parent().await);
+    assert_not_found(d.click().await);
+}
+
+#[tokio::test]
+async fn element_of_an_earlier_document_is_not_found() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    open(&page, &mock, "<p>one</p>").await;
+    let p = page.find("p", None).await.unwrap().unwrap();
+    open(&page, &mock, "<p>two</p>").await;
+
+    assert_not_found(p.find("b", None).await);
+    assert_not_found(p.text().await);
+}
+
+fn assert_syntax_error<T>(outcome: Result<T, EvalError>) {
+    let (name, message, _) = js_error(outcome.map(|_| None));
+    assert_eq!(name, "SyntaxError");
+    assert_eq!(message, "'p[' is an invalid selector");
+}
+
+#[tokio::test]
+async fn invalid_selector_is_a_syntax_error() {
+    let page = page_with("<div id='d'></div>").await;
+    let d = page.find("#d", None).await.unwrap().unwrap();
+
+    assert_syntax_error(page.find("p[", None).await);
+    assert_syntax_error(page.find_all("p[", None).await);
+    assert_syntax_error(page.find("p[", Some("hi")).await);
+    assert_syntax_error(d.find("p[", None).await);
+    assert_syntax_error(d.find_all("p[", None).await);
+    assert_syntax_error(d.find_all("p[", Some("hi")).await);
+}
+
+#[tokio::test]
+async fn find_in_a_document_without_a_root_matches_nothing() {
+    let page = page_with("<p>hi</p>").await;
+    page.eval("document.documentElement.remove()".into(), Wait::None)
+        .await
+        .unwrap();
+
+    assert!(page.find("p", None).await.unwrap().is_none());
+    assert!(page.find_all("p", None).await.unwrap().is_empty());
+}
+
+/// The engine thread answers the request behind a registered function, so a query must not hold
+/// it while the page answers.
+#[tokio::test]
+async fn query_answers_while_the_page_calls_a_rust_function() {
+    let page = page_with("<p>hi</p>").await;
+    let nap = |_| {
+        std::thread::sleep(Duration::from_millis(10));
+        serde_json::Value::Null
+    };
+    page.register_rust_function("nap".into(), Arc::new(nap))
+        .await
+        .unwrap();
+
+    let calls = page.eval("for (let i = 0; i < 20; i++) nap();".into(), Wait::None);
+    let found = page.find("p", None);
+    let (calls, found) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(calls, found)
+    })
+    .await
+    .expect("the query and the page must not wait on each other");
+
+    calls.unwrap();
+    assert!(found.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn closing_a_page_with_a_query_pending_leaves_other_pages_working() {
+    let mock = MockFetchBackend::new();
+    mock.hang("http://localhost/hang");
+    let busy = blank_page(&mock).await;
+    let other = blank_page(&mock).await;
+
+    let request_js =
+        "{ const xhr = new XMLHttpRequest(); xhr.open('GET', '/hang', false); xhr.send(); }";
+    let blocked = busy.eval(request_js.into(), Wait::None);
+    let pending = busy.find("body", None);
+    let close = async {
+        // The page is inside the request by now, with the query queued behind it.
+        mock.wait_hanging(1);
+        busy.close();
+    };
+    // Either call may fail or have answered just before the page closed.
+    let (_blocked, _pending, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(blocked, pending, close)
+    })
+    .await
+    .expect("a closed page answers its pending calls");
+
+    assert!(other.find("body", None).await.unwrap().is_some());
+    let fresh = blank_page(&mock).await;
+    assert!(fresh.find("body", None).await.unwrap().is_some());
 }

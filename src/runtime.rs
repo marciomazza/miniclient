@@ -19,8 +19,11 @@ use servo::{
     JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext, Servo, ServoBuilder,
     SiteData, SoftwareRenderingContext, StorageType, UrlRequest, UserContentManager, UserScript,
-    WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
+    WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad, WebResourceResponse, WebView,
+    WebViewBuilder, WebViewDelegate, WebViewPoint,
 };
+use servo_base::generic_channel::{self, GenericSender};
+use servo_base::id::BrowsingContextId;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use url::Url;
 
@@ -100,9 +103,20 @@ enum Command {
         replace: bool,
         reply: oneshot::Sender<EvalOutcome>,
     },
+    Evaluate {
+        view: ViewId,
+        js: String,
+        reply: oneshot::Sender<Result<JSValue, EvalError>>,
+    },
+    Find {
+        view: ViewId,
+        root: Option<String>,
+        selector: String,
+        reply: oneshot::Sender<Result<Vec<String>, EvalError>>,
+    },
     Act {
         view: ViewId,
-        element: i64,
+        element: String,
         action: Action,
         reply: oneshot::Sender<EvalOutcome>,
     },
@@ -359,6 +373,30 @@ fn closed() -> EvalError {
     EvalError::Other("the runtime is closed".into())
 }
 
+fn js_error(name: &str, message: String) -> EvalError {
+    EvalError::Js(Box::new(JsError {
+        name: Some(name.into()),
+        exception_message: format!("{name}: {message}"),
+        message: Some(message),
+        stack: None,
+    }))
+}
+
+/// What a method of an element no longer in the page's document fails with.
+pub(crate) fn not_found(element: &str) -> EvalError {
+    js_error("Error", format!("Element not found (handle {element})"))
+}
+
+/// What `querySelectorAll` throws for a selector that does not parse, with `message` as its own.
+pub(crate) fn syntax_error(message: String) -> EvalError {
+    js_error("SyntaxError", message)
+}
+
+/// How many scripts were sent to pages, for the tests of methods that must send none.
+#[cfg(test)]
+pub(crate) static EVALUATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 async fn handle(command: Command) {
     match command {
         Command::Open {
@@ -395,6 +433,31 @@ async fn handle(command: Command) {
             let outcome = async {
                 let view = view(id)?;
                 view.unless_crashed(view.navigate(&url, replace)).await
+            }
+            .await;
+            reply.send(outcome).ok();
+        }
+        Command::Evaluate {
+            view: id,
+            js,
+            reply,
+        } => {
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.evaluate(&js)).await
+            }
+            .await;
+            reply.send(outcome).ok();
+        }
+        Command::Find {
+            view: id,
+            root,
+            selector,
+            reply,
+        } => {
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.find(root, selector)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -588,6 +651,8 @@ impl View {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let (tx, rx) = oneshot::channel();
+            #[cfg(test)]
+            EVALUATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.webview.evaluate_javascript(script, move |result| {
                 tx.send(result).ok();
             });
@@ -707,34 +772,85 @@ impl View {
         Ok(None)
     }
 
-    /// Delivers `action` to the element `__mini.ref` handed out as `element`, straight to it
-    /// without hit testing, and waits for the page to settle.
-    async fn act(&self, element: i64, action: Action) -> EvalOutcome {
+    /// Sends the page's script thread the WebDriver command `command` builds around its reply
+    /// channel, and waits for the answer.
+    async fn script_command<T>(
+        &self,
+        command: impl FnOnce(GenericSender<T>) -> WebDriverScriptCommand,
+    ) -> Result<T, EvalError>
+    where
+        T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static,
+    {
+        let (sender, receiver) = generic_channel::channel().ok_or_else(closed)?;
+        engine()
+            .servo
+            .execute_webdriver_command(WebDriverCommandMsg::ScriptCommand(
+                BrowsingContextId::from(self.webview.id()),
+                command(sender),
+            ));
+        let (tx, rx) = oneshot::channel();
+        // A thread of its own receives the answer. This one serves the requests the page may be
+        // blocked on, and Servo panics answering a receiver dropped early, as by a timeout here.
+        std::thread::spawn(move || {
+            tx.send(receiver.recv().ok()).ok();
+        });
+        match tokio::time::timeout(TIMEOUT, rx).await {
+            Ok(Ok(Some(answer))) => Ok(answer),
+            // Servo drops the command of a page that is gone.
+            Ok(_) => Err(closed()),
+            Err(_) => Err(EvalError::Other("the page did not answer".into())),
+        }
+    }
+
+    /// The WebDriver ids of the elements matching `selector`, in document order: the
+    /// descendants of the element `root`, or without one the whole document's.
+    async fn find(&self, root: Option<String>, selector: String) -> Result<Vec<String>, EvalError> {
+        let invalid = format!("'{selector}' is an invalid selector");
+        let found = match root.clone() {
+            Some(root) => {
+                self.script_command(|reply| {
+                    WebDriverScriptCommand::FindElementElementsCSSSelector(selector, root, reply)
+                })
+                .await?
+            }
+            None => {
+                self.script_command(|reply| {
+                    WebDriverScriptCommand::FindElementsCSSSelector(selector, reply)
+                })
+                .await?
+            }
+        };
+        found.or_else(|error| match (error.error_code(), root) {
+            // WebDriver refuses a document with no root element, where nothing can match.
+            ("no such element", None) => Ok(Vec::new()),
+            ("no such element" | "stale element reference", Some(root)) => Err(not_found(&root)),
+            ("invalid selector", _) => Err(syntax_error(invalid)),
+            (code, _) => Err(EvalError::Other(format!(
+                "the page refused to search: {code}"
+            ))),
+        })
+    }
+
+    /// Delivers `action` to the element with WebDriver id `element`, straight to it without hit
+    /// testing, and waits for the page to settle.
+    async fn act(&self, element: String, action: Action) -> EvalOutcome {
         let script = format!(
             "(() => {{
-              const el = __mini.deref({element});
-              if (!el) return null;
-              const box = el.getBoundingClientRect();
-              return [el, box.x + box.width / 2, box.y + box.height / 2];
-            }})()"
+              const box = window.webdriverElement({})?.getBoundingClientRect();
+              return box ? [box.x + box.width / 2, box.y + box.height / 2] : null;
+            }})()",
+            json(&element)
         );
-        let found = self.evaluate(&script).await?;
-        // `deref` answers null for an element no longer in the document.
-        if found == JSValue::Null {
-            return Err(EvalError::Other(format!(
-                "Element not found (handle {element})"
-            )));
+        let center = self.evaluate(&script).await?;
+        // `webdriverElement` answers null for an element no longer in the document.
+        if center == JSValue::Null {
+            return Err(not_found(&element));
         }
-        let JSValue::Array(found) = found else {
-            return Err(EvalError::Other(format!("unexpected element {found:?}")));
+        let JSValue::Array(center) = center else {
+            return Err(EvalError::Other(format!("unexpected center {center:?}")));
         };
-        let [
-            JSValue::Element(target),
-            JSValue::Number(x),
-            JSValue::Number(y),
-        ] = found.as_slice()
-        else {
-            return Err(EvalError::Other(format!("unexpected element {found:?}")));
+        let [JSValue::Number(x), JSValue::Number(y)] = center.as_slice() else {
+            return Err(EvalError::Other(format!("unexpected center {center:?}")));
         };
         let point = WebViewPoint::Page(euclid::Point2D::new(*x as f32, *y as f32));
         let events = match action {
@@ -759,7 +875,7 @@ impl View {
         // One at a time, as a user's presses come apart: the page runs the tasks one queues,
         // such as the `input` a key press fires, before the next arrives.
         for event in events {
-            self.send_input(vec![event], target).await?;
+            self.send_input(vec![event], &element).await?;
         }
         self.settle().await?;
         Ok(None)
@@ -1148,9 +1264,45 @@ impl Handle {
         rx
     }
 
-    /// Delivers `action` to the element `__mini.ref` handed out as `element`, and waits for the
-    /// page to settle.
-    pub(crate) fn send_act(&self, element: i64, action: Action) -> oneshot::Receiver<EvalOutcome> {
+    /// Runs `js` and answers its completion value as Servo marshals it, an element as its
+    /// WebDriver id.
+    pub(crate) fn send_evaluate(
+        &self,
+        js: String,
+    ) -> oneshot::Receiver<Result<JSValue, EvalError>> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Evaluate {
+            view: self.view,
+            js,
+            reply,
+        });
+        rx
+    }
+
+    /// The WebDriver ids of the elements matching `selector`, in document order: the
+    /// descendants of the element `root`, or without one the whole document's.
+    pub(crate) fn send_find(
+        &self,
+        root: Option<String>,
+        selector: String,
+    ) -> oneshot::Receiver<Result<Vec<String>, EvalError>> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Find {
+            view: self.view,
+            root,
+            selector,
+            reply,
+        });
+        rx
+    }
+
+    /// Delivers `action` to the element with WebDriver id `element`, and waits for the page to
+    /// settle.
+    pub(crate) fn send_act(
+        &self,
+        element: String,
+        action: Action,
+    ) -> oneshot::Receiver<EvalOutcome> {
         let (reply, rx) = oneshot::channel();
         send(Command::Act {
             view: self.view,

@@ -58,7 +58,11 @@ More details about htmx:
 
 Page and element methods live in the Rust core, `src/browser.rs`; the Python classes only
 forward to them. There is no direct API to DOM or htmx objects — they live inside the page's
-JS realm. A method reaches the page in one of two ways:
+JS realm. An `Element` names its node by the WebDriver id Servo gives it. A method reaches the
+page in one of three ways:
+
+- A WebDriver script command, run in Rust on the page's script thread, sent with
+  `View::script_command`: `find` and `find_all` without `text`.
 
 - JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: `Wait::None` for reads,
   `Wait::Promise` for the public `eval()`, `Wait::Settle` for anything that changes the page.
