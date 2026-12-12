@@ -70,6 +70,8 @@ pub enum EmbedderToConstellationMessage {
     NoLongerWaitingOnAsynchronousImageUpdates(Vec<PipelineId>),
     /// Dispatch a webdriver command
     WebDriverCommand(WebDriverCommandMsg),
+    /// Run a mini script command in the active document of a `WebView`.
+    MiniScriptCommand(WebViewId, embedder_traits::MiniScriptCommand),
     /// Reload a top-level browsing context.
     Reload(WebViewId),
     /// A log entry, with the top-level browsing context id and thread name

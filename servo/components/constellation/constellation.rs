@@ -1467,6 +1467,14 @@ where
             EmbedderToConstellationMessage::WebDriverCommand(command) => {
                 self.handle_webdriver_msg(command);
             },
+            EmbedderToConstellationMessage::MiniScriptCommand(webview_id, command) => {
+                // A dropped command closes its reply channel, which tells the embedder.
+                if let Some(browsing_context) = self.browsing_contexts.get(&webview_id.into()) {
+                    let pipeline_id = browsing_context.pipeline_id;
+                    let message = ScriptThreadMessage::MiniScriptCommand(pipeline_id, command);
+                    self.send_message_to_pipeline(pipeline_id, message, "MiniScriptCommand");
+                }
+            },
             EmbedderToConstellationMessage::Reload(webview_id) => {
                 self.handle_reload_msg(webview_id);
             },

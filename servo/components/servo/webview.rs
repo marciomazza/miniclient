@@ -678,6 +678,17 @@ impl WebView {
         event_id
     }
 
+    /// Runs `command` in this [`WebView`]'s active document. Its reply channel closes without an
+    /// answer when there is no such document.
+    pub fn run_mini_script_command(&self, command: embedder_traits::MiniScriptCommand) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::MiniScriptCommand(
+                self.id(),
+                command,
+            ));
+    }
+
     /// Notify this [`WebView`] about a media session event (e.g. play, pause, next track).
     pub fn notify_media_session_action_event(&self, event: MediaSessionActionType) {
         self.servo()

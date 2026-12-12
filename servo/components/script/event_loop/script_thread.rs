@@ -1899,6 +1899,9 @@ impl ScriptThread {
             ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, msg) => {
                 self.handle_webdriver_msg(cx, pipeline_id, msg)
             },
+            ScriptThreadMessage::MiniScriptCommand(pipeline_id, command) => {
+                super::mini_handlers::handle(cx, &self.documents.borrow(), pipeline_id, command)
+            },
             ScriptThreadMessage::WebFontLoadFinished(pipeline_id, event) => {
                 self.handle_finished_web_font_loads(cx, pipeline_id);
 

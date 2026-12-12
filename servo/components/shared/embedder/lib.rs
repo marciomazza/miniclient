@@ -11,6 +11,7 @@
 pub mod embedder_controls;
 pub mod geolocation;
 pub mod input_events;
+pub mod mini;
 pub mod resources;
 pub mod user_contents;
 pub mod webdriver;
@@ -53,6 +54,7 @@ use webrender_api::units::{
 pub use crate::embedder_controls::*;
 pub use crate::geolocation::*;
 pub use crate::input_events::*;
+pub use crate::mini::*;
 use crate::user_contents::UserContentManagerId;
 pub use crate::webdriver::*;
 

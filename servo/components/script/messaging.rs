@@ -90,6 +90,7 @@ impl MixedMessage {
                 ScriptThreadMessage::UnfocusDocumentAsPartOfFocusingSteps(id, ..) => Some(*id),
                 ScriptThreadMessage::FocusDocument(id, ..) => Some(*id),
                 ScriptThreadMessage::WebDriverScriptCommand(id, ..) => Some(*id),
+                ScriptThreadMessage::MiniScriptCommand(id, ..) => Some(*id),
                 ScriptThreadMessage::TickAllAnimations(..) => None,
                 ScriptThreadMessage::WebFontLoadFinished(id, ..) => Some(*id),
                 ScriptThreadMessage::IFrameLoadFinished { parent: id, .. } => Some(*id),

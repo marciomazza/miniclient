@@ -249,7 +249,7 @@ pub(crate) fn handle_get_known_element(
 }
 
 /// <https://w3c.github.io/webdriver/#dfn-get-a-known-element>
-fn get_known_element(
+pub(crate) fn get_known_element(
     documents: &DocumentCollection,
     pipeline: PipelineId,
     node_id: String,

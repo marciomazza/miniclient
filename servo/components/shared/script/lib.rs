@@ -267,6 +267,8 @@ pub enum ScriptThreadMessage {
     FocusDocument(PipelineId, RemoteFocusOperation),
     /// Passes a webdriver command to the script thread for execution
     WebDriverScriptCommand(PipelineId, WebDriverScriptCommand),
+    /// Passes a mini script command to the script thread for execution
+    MiniScriptCommand(PipelineId, embedder_traits::MiniScriptCommand),
     /// Notifies script thread that all animations are done
     TickAllAnimations(Vec<WebViewId>),
     /// Notifies the script thread that a web font has finished loading.
