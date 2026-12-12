@@ -36,9 +36,8 @@ Vendored upstream code, untracked. Treat as read-only:
 
 # Architecture
 
-This project is an integration-testing tool that simulates a browser environment with
-JavaScript. htmx (vendored) is one of the workloads validated inside that simulated
-environment.
+This project is an integration-testing tool that embeds a browser engine, Servo. htmx (vendored)
+is one of the workloads validated on it.
 
 ## Design principle: mini is a shared test dependency
 
@@ -53,23 +52,31 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   [docs/development.md#servo-checkout](docs/development.md#servo-checkout) before touching it,
   committing to it or pushing. One process-wide Servo runs on a thread of its own
   (`src/runtime.rs`), and each `Page` in `src/browser.rs` is one `WebView`.
-- `src/mini.js` is injected into every page as a user script, with the helpers the evals use.
-- **htmx** runs in the page like any other script. Every request the page makes reaches the
-  fetch backend at Servo's network layer, so Servo still applies redirects, CORS, cookies and
-  Referer. The Python fetch backend is `httpx`.
-- The Python `Page` class in `python/miniclient/browser.py` wraps a `Page` pyo3 class (imported there as `RuntimePage` to avoid colliding with the facade's own name) — one window/document/frame, no tabs, mirroring what Playwright's own `Browser.newPage()` returns.
+- `src/mini.js` is injected into every page as a user script, with the helpers the evals use
+  and the fetch, XHR and timer wrappers settle counts.
+- **Network**: each `WebView`'s `Delegate` (`src/runtime.rs`) answers every load, in order: the
+  blank boot page, the `/__mini_rust/` calls, the `mounts`, then the fetch backend at Servo's
+  HTTP layer, so Servo still applies redirects, CORS, cookies and Referer. Servo never opens a
+  socket: without a backend the request fails. The Python fetch backend is `httpx`.
+- **htmx** runs in the page like any other script.
+- The Python `Page` class in `python/miniclient/browser.py` wraps `AsyncPage`, which is the
+  pyo3 `Page` class (imported there as `NativePage` to avoid colliding with the facade's own
+  name) — one window/document/frame, no tabs, mirroring what Playwright's own
+  `Browser.newPage()` returns.
 
 More details about htmx:
 @vendor/htmx/src/skills/htmx-guidance.md
 
 ## DOM interaction
 
-All DOM interaction (click, submit, dispatchEvent, query selectors, etc.) is done by evaluating
-JavaScript inside the runtime via `runtime.eval()` / `runtime.eval_async()`. There is no direct
-Python API to DOM or htmx objects — they live inside the page's JS realm.
+Page and element methods live in the Rust core, `src/browser.rs`; the Python classes only
+forward to them. There is no direct API to DOM or htmx objects — they live inside the page's
+JS realm. A method reaches the page in one of two ways:
 
-When adding DOM interaction methods, implement them in Python using `runtime.eval()` /
-`runtime.eval_async()` to execute JS against the page's `document`.
+- JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: `Wait::None` for reads,
+  `Wait::Promise` for the public `eval()`, `Wait::Settle` for anything that changes the page.
+- Trusted user input (`click`, `fill`, `type`) sent through Servo's embedder input API, with
+  `send_act`.
 
 For naming and quoting conventions in these JS eval strings, see
 [docs/coding-standards.md](docs/coding-standards.md).
@@ -81,6 +88,7 @@ tagging, or releasing.
 
 - The wheel ships no vendored source. Servo and the other MPL-2.0 crates it links are listed,
   with where to get their source, in `python/miniclient/MPL_NOTICE.md`; the other crates'
-  licence texts are in `THIRD_PARTY_NOTICE.md` (`just notice` regenerates both). When adding a
-  vendored dep, confirm its licence is MIT/BSD/ISC/Apache — a copyleft licence (GPL/LGPL/EPL)
-  would require shipping the source; the notice test fails on a crate with no other option.
+  licence texts are in `THIRD_PARTY_NOTICE.md` (`just notice` regenerates both). A new dep
+  must be MIT/BSD/ISC/Apache, or MPL-2.0 listed in `MPL_NOTICE.md` with its source; a strong
+  copyleft licence (GPL/LGPL/EPL) would require shipping the source, and the notice test fails
+  on a crate with no other option.

@@ -8,25 +8,40 @@ icon: lucide/layers
 
 Browser automation tools — [Playwright](https://playwright.dev/),
 [Selenium](https://www.selenium.dev/), [Puppeteer](https://pptr.dev/) — drive a real browser
-(Chromium, Firefox, WebKit) over a devtools/wire protocol: real rendering, real JS engine, maximum
-fidelity, but you pay for browser process startup, IPC round-trips, and often GPU/rendering work
-your test might not need. This project instead embeds a browser engine, [Servo](https://servo.org),
-in-process — no browser process, no protocol, nothing painted to a screen. Pages still get the real
-DOM, CSS cascade, layout and JavaScript, so the common case (assert a request/DOM-swap/event loop
-happened correctly) runs much faster, and behavior diverges only where Servo itself differs from
-other browsers (see _Known limitations_).
+(Chromium, Firefox, WebKit) over a devtools/wire protocol: maximum fidelity, but you pay for a
+browser process, IPC round-trips, and a network hop to reach your app. This project instead
+embeds a browser engine, [Servo](https://servo.org), in-process: no browser process, no
+protocol, and it renders offscreen, with no window unless you ask for one. Pages still get the
+real DOM, CSS cascade, layout and JavaScript.
+
+Behavior diverges from other browsers where:
+
+- Servo itself differs from them (see _Known limitations_ and
+  [Known regressions](known-regressions.md));
+- mini patches Servo, in `servo/`: the hook that hands each request to the fetch backend, and a
+  few fixes, each with a regression test;
+- `mini.js`, injected into every page, wraps `fetch`, `XMLHttpRequest` and `setTimeout` to
+  know when the page has settled;
+- every request goes to the fetch backend (httpx) or a `mounts` directory, never to Servo's
+  own network stack;
+- pages share the state Servo keeps per process (see _Known limitations_).
 
 ## How this was made
 
 ### Test Methodology
 
-Correctness is checked at three layers:
+Correctness is checked at two layers of the test suite:
 
-- **Servo's own WPT** — mini's patches to Servo run against Servo's web-platform-tests expectations
-  (`just servo-wpt`).
 - **htmx compat** — we test specifically for htmx's correct functioning in this environment,
   and further guarantee the correctness of the setup as a whole.
-- **Crosscheck against a real browser** — stateful fuzzing exercises randomly generated pages and interactions, checking that DOM and request/response behave the same as in an actual browser.
+- **Crosscheck against a real browser** — stateful fuzzing exercises randomly generated pages
+  and interactions, checking that DOM and request/response behave the same as in an actual
+  browser.
+
+On top of those, a Servo patch is checked by hand against Servo's own web-platform-tests, in the
+directories it can affect (`just servo-wpt`, see [Development](development.md#wpt-conformance)).
+It is not part of the test suite. Neither is the crosscheck by default: it runs on demand
+(`pytest -m "cross or hypo"`).
 
 #### htmx compat
 
@@ -54,9 +69,11 @@ suite would think to check.
 _package.json_ lookup. A [Vite](https://vite.dev/) production bundle, or any browser-targeted
 build, runs as is.
 
-**Servo's gaps are mini's gaps.** Some web features are missing or disabled in Servo.
+**Servo's gaps are mini's gaps.** Some web features are missing or disabled in Servo. mini
+turns on `:has()`, `IntersectionObserver` and `document.adoptedStyleSheets`, which Servo keeps
+behind prefs. `hidden="until-found"` is reflected, but find-in-page never reveals it.
 
 **One Servo per process, so tests run sequentially.** Every `Page` is a `WebView` of the same
 Servo, so pages share its cookie jar, `localStorage` and HTTP cache. A new `Page` empties all
 three, for every page still open too. Run one test at a time per process; to run tests in
-parallel, use separate processes.
+parallel, use separate processes (e.g. `pytest -n auto`).

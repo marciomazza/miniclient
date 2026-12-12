@@ -63,8 +63,8 @@ pub enum Wait {
     Settle,
 }
 
-/// The location every page boots at, before anything navigates it. Not `about:blank`:
-/// resource mounts and relative URLs in `Page::load` content resolve against it.
+/// The location every page boots at, before anything navigates it. Not `about:blank`: the
+/// relative URL `new_page()` takes resolves against it.
 pub const BLANK_URL: &str = "http://localhost/";
 
 pub fn blank_url() -> Url {

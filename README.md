@@ -7,10 +7,11 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/miniclient)](https://pypi.org/project/miniclient/)
 [![License](https://img.shields.io/github/license/marciomazza/miniclient)](LICENSE)
 
-A minimal python http client that runs JavaScript, without a browser.
-Meant to be used as a lightweight test client to simulate browser interactions.
-Embeds the [Servo](https://servo.org) browser engine, and is designed to run
-[htmx](https://htmx.org) especially well.
+A Python test client that embeds the [Servo](https://servo.org) browser engine in-process,
+headless by default, to drive your web app as a user would: real DOM, CSS, layout and
+JavaScript, with no browser process. The page's requests go through httpx, so your WSGI/ASGI
+app can answer them in-process. Designed to run [htmx](https://htmx.org)
+especially well.
 
 ## Install
 
@@ -21,8 +22,7 @@ uv add miniclient
 ## Example
 
 The snippet below opens a page, submits a search form, clicks a "load more" button and reads
-the results back. All against a real in-memory DOM running JavaScript (htmx, for example).
-No browser involved.
+the results back, with the page's own JavaScript (htmx, for example) running in Servo.
 
 ```python
 from miniclient.browser import Browser

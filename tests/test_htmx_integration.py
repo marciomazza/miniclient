@@ -32,7 +32,7 @@ async def htmx_browser() -> AsyncIterator[AsyncBrowser]:
 
 
 async def test_page_context_manager(httpx_mock: HTTPXMock, htmx_browser: AsyncBrowser) -> None:
-    httpx_mock.add_response(url="http://localhost/hi", text="<b>hi</b>")
+    httpx_mock.add_response(url="http://localhost/hi", html="<b>hi</b>")
     httpx_mock.add_response(url="http://localhost/", html=_PAGE)
     with await htmx_browser.new_page("http://localhost/") as b:
         btn = b.find("button")
@@ -46,7 +46,7 @@ async def test_page_context_manager(httpx_mock: HTTPXMock, htmx_browser: AsyncBr
 async def test_page_async_context_manager(
     httpx_mock: HTTPXMock, htmx_browser: AsyncBrowser
 ) -> None:
-    httpx_mock.add_response(url="http://localhost/hi", text="<b>hi</b>")
+    httpx_mock.add_response(url="http://localhost/hi", html="<b>hi</b>")
     httpx_mock.add_response(url="http://localhost/", html=_PAGE)
     async with await htmx_browser.new_page("http://localhost/") as b:
         btn = b.find("button")

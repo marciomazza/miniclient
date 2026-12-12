@@ -37,7 +37,7 @@ fn to_pyerr(py: Python<'_>, err: EvalError) -> PyErr {
     }
 }
 
-/// Turns what the isolate thread sent back into a Python value via `pythonize`, straight from
+/// Turns what Servo's thread sent back into a Python value via `pythonize`, straight from
 /// the parsed `serde_json::Value` rather than a `json.loads` text round-trip.
 fn to_python(py: Python<'_>, outcome: EvalOutcome) -> PyResult<Py<PyAny>> {
     match outcome {
@@ -139,12 +139,9 @@ impl Page {
         self.0.close();
     }
 
-    /// Evaluate `source` as a top-level script, `this` bound to `globalThis` by the isolate's
-    /// own top-level semantics -- declarations (`var`/`function`) attach to `globalThis` and
-    /// persist across calls, same as separate `<script>` tags would. Awaits the script's result
-    /// -- a promise is resolved -- while leaving Python's own loop free to serve whatever that
-    /// script is waiting on. Does not wait for unrelated pending timers/requests: page
-    /// interactions are the ones that settle.
+    /// Evaluate `source` as a classic top-level script and await its result, a promise
+    /// included, leaving Python's loop free to serve what it waits on. No settle: only page
+    /// interactions wait for unrelated timers and requests.
     async fn eval(&self, source: String) -> PyResult<Py<PyAny>> {
         let outcome = self.0.eval(source, Wait::Promise).await;
         Python::attach(|py| to_python(py, outcome))

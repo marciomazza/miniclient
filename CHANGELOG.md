@@ -6,25 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+A new major version: the page engine is now [Servo](https://servo.org), replacing deno_core
+(V8), jsdom and Stylo. The `Browser`/`Page`/`Element`/`AsyncPage` API stays, apart from the
+breaking changes below.
+
+### Breaking
+
+- Mocks that serve HTML must say so: use `html=` instead of `text=` (e.g. in
+  `httpx_mock.add_response`). Servo shows a `text/plain` response as text, as a browser does.
+- `Page.load(html)` is gone. Serve the HTML from the app or the fetch backend and call `goto()`,
+  so the page gets its own window as in a browser.
+- `fill()` on a text input or `<textarea>` types the value with trusted `beforeinput` and `input`
+  events, then blurs the element, so the browser fires `change` after `input`.
+- `request_submit()` on a form no script intercepts uses Servo's own form submission and
+  navigation, and waits for the document it lands on.
+- `click()` sends trusted pointer and mouse events and runs the browser's own activation
+  (checkbox, `<label>`, link, submit button). `type()` types key by key with trusted keyboard
+  events and keeps the focus.
+- Every page in a process shares one cookie jar, `localStorage` and HTTP cache, and a new `Page`
+  empties them, for the pages still open too: run one test at a time per process.
+
 ### Changed
 
-- The page engine is now [Servo](https://servo.org), replacing deno_core (V8), jsdom and Stylo.
-  Pages get real layout, and form-associated custom elements work again. Every page now shares one
-  cookie jar and `localStorage`, and a new `Page` empties both, for the pages still open too: run
-  one test at a time per process. Where it still differs from Chrome is listed in
-  [Known regressions](docs/known-regressions.md).
+- Pages get real layout, and form-associated custom elements work again.
 
 ### Added
 
+- `XMLHttpRequest` works, and `<script type="module">` runs as a real module.
 - `Element.select_option()` picks the options of a `<select>` by value or label, as Playwright's
   does, and dispatches `input` and `change`.
+- `MINI_HEADED=1` shows each page in a window, and `MINI_SLOWMO_MS=<n>` pauses after each page
+  action, to watch a test run.
 - The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
   links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
 
-### Removed
+### Known regressions
 
-- `Page.load(html)`. Serve the HTML from the app or the fetch backend and call `goto()`, so the
-  page gets its own window as in a browser.
+Where mini on Servo still differs from Chrome is listed in
+[Known regressions](docs/known-regressions.md): input event order and trust, `type()` and
+`fill()` against Playwright's, iframes, and the web-platform-tests Servo still fails.
+
+Only visual, for information: Servo lacks container queries, most `-webkit-*` properties,
+`@starting-style`, `appearance`, `mask`, `subgrid` and SVG `<image>`.
 
 ## [0.3.1]
 
