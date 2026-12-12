@@ -26,4 +26,27 @@ pub enum MiniScriptCommand {
         root: Option<String>,
         reply: GenericSender<Result<Vec<String>, ErrorStatus>>,
     },
+    /// The center of `element`'s border box, relative to the viewport.
+    GetCenter {
+        element: String,
+        reply: GenericSender<Result<(f32, f32), ErrorStatus>>,
+    },
+    /// Readies `element` for `value`, answering whether it still has to be typed in, or why the
+    /// element cannot take it. A text control is left focused with its text selected; a date, a
+    /// color and the like get the value at once, with `input` and `change` as a script fires them.
+    PrepareFill {
+        element: String,
+        value: String,
+        reply: GenericSender<Result<Result<bool, String>, ErrorStatus>>,
+    },
+    /// Focuses `element`. An `<input>` that was not focused gets its caret at the start.
+    FocusAtStart {
+        element: String,
+        reply: GenericSender<Result<(), ErrorStatus>>,
+    },
+    /// Takes the focus from `element`.
+    Blur {
+        element: String,
+        reply: GenericSender<Result<(), ErrorStatus>>,
+    },
 }
