@@ -385,6 +385,38 @@ async fn click_awaits_a_plain_fetch_settle() {
 }
 
 #[tokio::test]
+async fn click_awaits_an_xhr_settle() {
+    let mock = MockFetchBackend::new();
+    mock.text("http://localhost/data", "done").delay(
+        "http://localhost/data",
+        std::time::Duration::from_millis(50),
+    );
+    let page = blank_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<button id="btn">go</button>
+           <div id="out"></div>
+           <script>
+               document.getElementById("btn").addEventListener("click", () => {
+                   const xhr = new XMLHttpRequest();
+                   xhr.onload = () => {
+                       document.getElementById("out").textContent = xhr.responseText;
+                   };
+                   xhr.open("GET", "/data");
+                   xhr.send();
+               });
+           </script>"#,
+    )
+    .await;
+
+    let btn = page.find("#btn", None).await.unwrap().unwrap();
+    btn.click().await.unwrap();
+    let out = page.find("#out", None).await.unwrap().unwrap();
+    assert_eq!(out.text().await.unwrap(), "done");
+}
+
+#[tokio::test]
 async fn goto_loads_head_and_body() {
     let mock = MockFetchBackend::new();
     mock.html(

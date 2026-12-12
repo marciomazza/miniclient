@@ -3,6 +3,7 @@
 
 use crate::common;
 
+use common::fetch_mock::{MockFetchBackend, blank_page, open};
 use common::{EvalExt, Page, page};
 use serde_json::json;
 
@@ -118,8 +119,11 @@ fn log_nodes_to_stderr() {
         r#"document.body.innerHTML = '<button id=save class="btn primary"></button>';
          const elt = document.getElementById('save');
          elt._htmx = {elt};
+         const controller = new AbortController();
+         controller.self = controller;
          console.error('failed', elt, {elt, detail: 1}, document.createElement('svg:rect'),
-                       new Text('t'), document.implementation.createDocumentType('html', '', ''));"#,
+                       new Text('t'), document.implementation.createDocumentType('html', '', ''),
+                       controller);"#,
     );
     // A round trip after the log lets the console message reach the embedder first.
     assert_eq!(page.eval_as::<i32>("1 + 1"), 2);
@@ -142,9 +146,25 @@ fn logged_nodes_read_as_chrome_describes_them() {
     assert!(output.status.success(), "{stderr}");
     assert!(
         stderr.contains(
-            r#"[console.Error] failed button#save.btn.primary {"elt": button#save.btn.primary, "detail": 1} svg:rect #text <!DOCTYPE html>"#
+            r#"[console.Error] failed button#save.btn.primary {"elt": button#save.btn.primary, "detail": 1} svg:rect #text <!DOCTYPE html> <error converting DOM object to string>"#
         ),
         "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn a_page_without_an_icon_link_requests_no_favicon() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    open(&page, &mock, "<p>no icon</p>").await;
+    // The fallback favicon is fetched once the load completes, so give it a round trip to land.
+    page.eval("1".into(), _miniclient::runtime::Wait::Promise)
+        .await
+        .unwrap();
+    let urls: Vec<String> = mock.requests().into_iter().map(|r| r.url).collect();
+    assert!(
+        !urls.iter().any(|url| url.ends_with("/favicon.ico")),
+        "{urls:?}"
     );
 }
 

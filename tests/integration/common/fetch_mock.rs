@@ -53,6 +53,7 @@ struct Inner {
     requests: Mutex<Vec<RecordedRequest>>,
     inflight: Mutex<HashMap<String, oneshot::Sender<()>>>,
     aborted: Mutex<Vec<String>>,
+    delays: Mutex<HashMap<String, std::time::Duration>>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +115,16 @@ impl MockFetchBackend {
     /// The answer to the CORS preflight (`OPTIONS`) of `url`, apart from its actual response.
     pub fn preflight(&self, url: &str, headers: &[(&str, &str)]) -> &Self {
         self.reply(&format!("OPTIONS {url}"), 204, headers, b"")
+    }
+
+    /// Holds the reply to `url` for `delay`, longer than the page's own zero timers take.
+    pub fn delay(&self, url: &str, delay: std::time::Duration) -> &Self {
+        self.0
+            .delays
+            .lock()
+            .expect("mock lock poisoned")
+            .insert(url.to_string(), delay);
+        self
     }
 
     pub fn hang(&self, url: &str) -> &Self {
@@ -191,6 +202,16 @@ impl FetchBackend for MockFetchBackend {
                 .cloned()
         }
         .ok_or_else(|| format!("mock: no route for {}", req.url))?;
+        let delay = self
+            .0
+            .delays
+            .lock()
+            .expect("mock lock poisoned")
+            .get(&req.url)
+            .copied();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         match route {
             Route::Hang => {
                 let (tx, rx) = oneshot::channel();
