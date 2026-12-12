@@ -137,7 +137,7 @@ impl Context {
 
     /// `close`, for the code that awaits it.
     async fn aclose(&self) {
-        self.0.close();
+        Python::attach(|py| self.close(py));
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -153,7 +153,7 @@ impl Context {
     }
 
     async fn __aexit__(&self, _exc: Py<PyAny>, _value: Py<PyAny>, _tb: Py<PyAny>) {
-        self.0.close();
+        self.aclose().await;
     }
 }
 
@@ -373,6 +373,7 @@ fn pump_windows() {
 #[pymodule]
 fn _miniclient(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("JavaScriptError", m.py().get_type::<JavaScriptError>())?;
+    m.add("CONTEXT_CLOSED", runtime::CONTEXT_CLOSED)?;
     m.add_function(wrap_pyfunction!(serve_windows, m)?)?;
     m.add_function(wrap_pyfunction!(pump_windows, m)?)?;
     m.add_class::<Page>()?;

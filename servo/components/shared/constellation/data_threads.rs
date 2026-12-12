@@ -76,7 +76,8 @@ impl Drop for DataThreads {
             });
         // A thread that never answers must not hang the constellation or the embedder.
         // shortcut: past the timeout the directory goes while a thread may still write to it,
-        // keep it until they all answer when one is seen to take that long.
+        // and `DataThreadsExit` stays for good when one never answers, keep the directory
+        // until they all do and bound that wait when one is seen to take that long.
         let _ = exits.recv_timeout(EXIT_TIMEOUT);
     }
 }

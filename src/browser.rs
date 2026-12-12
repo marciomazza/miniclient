@@ -87,7 +87,7 @@ async fn page_at(
         Some(view) => {
             let page = Page {
                 view,
-                _context: context,
+                context: Mutex::new(context),
             };
             // A prebooted page sits at the blank page, which the first document replaces.
             view.send_navigate(first.as_str(), true)
@@ -97,7 +97,7 @@ async fn page_at(
         }
         None => Page {
             view: open(first).await.unwrap_or_else(|_| Err(closed()))?,
-            _context: context,
+            context: Mutex::new(context),
         },
     };
     slowmo().await?;
@@ -196,8 +196,8 @@ impl Browser {
     pub fn close(&self) {
         let pages = std::mem::take(&mut *self.pages.lock().expect("pages mutex poisoned"));
         pages.into_iter().for_each(runtime::close);
-        let contexts = &mut *self.contexts.lock().expect("contexts mutex poisoned");
-        std::mem::take(contexts)
+        let contexts = std::mem::take(&mut *self.contexts.lock().expect("contexts mutex poisoned"));
+        contexts
             .iter()
             .filter_map(Weak::upgrade)
             .for_each(|context| context.close());
@@ -219,8 +219,8 @@ impl Drop for Browser {
     }
 }
 
-/// A context for as long as its `Context` or one of its `Page`s lives: the last of them to go
-/// closes it.
+/// A context for as long as its `Context` lives or one of its `Page`s is open: the last of
+/// them to go closes it.
 struct OpenContext {
     context: runtime::Context,
     /// The blank `WebView` booted ahead, until the first page takes it.
@@ -275,14 +275,17 @@ impl Context {
 /// One page: a `WebView` on the engine thread, closed when this is dropped.
 pub struct Page {
     view: runtime::Handle,
-    /// Kept open by this page, when it was opened in a context.
-    _context: Option<Arc<OpenContext>>,
+    /// Kept open by this page until it closes, when it was opened in a context.
+    context: Mutex<Option<Arc<OpenContext>>>,
 }
 
 impl Page {
     /// Cannot return before the page is gone. Closing twice is harmless.
     pub fn close(&self) {
         runtime::close(self.view);
+        let context = self.context.lock().expect("context mutex poisoned").take();
+        // The last of a context to go closes it, which blocks: not under the lock.
+        drop(context);
         headed::pump();
     }
 
@@ -503,9 +506,9 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use super::{Browser, JSValue, Page};
+    use super::{Browser, JSValue, Opening, Page, first_url, page_at};
     use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
-    use crate::runtime::{EvalError, SCRIPTS, Wait};
+    use crate::runtime::{CONTEXT_CLOSED, EvalError, SCRIPTS, Wait};
 
     /// Answers every request with an empty HTML document.
     struct Empty;
@@ -801,6 +804,33 @@ mod tests {
         assert!(first.view == blank);
         let second = context.new_page("/").await.unwrap();
         assert!(second.view != blank);
+    }
+
+    #[tokio::test]
+    async fn a_closed_page_lets_go_of_its_context() {
+        let context = browser().new_context().await.unwrap();
+        let page = context.new_page("/").await.unwrap();
+        let open = Arc::downgrade(&context.context);
+        drop(context);
+        assert!(open.upgrade().is_some());
+
+        page.close();
+        assert!(open.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_page_taken_as_its_context_closes_fails_as_the_context_does() {
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(Empty)), true);
+        let context = browser.new_context().await.unwrap();
+        let blank = context.context.blank.lock().unwrap().take();
+        context.close();
+
+        let open = |_| -> Opening { unreachable!("the page booted ahead is the one taken") };
+        let opened = page_at(blank, first_url("/").unwrap(), None, open).await;
+        let Err(EvalError::Other(message)) = opened else {
+            panic!("a closed context opened a page");
+        };
+        assert_eq!(message, CONTEXT_CLOSED);
     }
 
     /// `Element` copies its page's handle rather than borrowing from `Page` (see the

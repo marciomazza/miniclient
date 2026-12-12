@@ -80,6 +80,10 @@ that context, and a page opened by the `Browser` is alone in its context. A cont
 what another one stored, open at the same time or not, and a `SharedWorker` serves the pages of
 its context only. To run tests in parallel, use separate processes (e.g. `pytest -n auto`).
 
+**A context lives until it is closed or let go.** It costs five threads and a temporary directory
+until then. One never closed goes on for as long as the context object or a page of it that was
+not closed is still referenced, and when the last of them goes its threads get up to 5 s to exit.
+
 **What contexts do not keep apart.** `storage` events and `BroadcastChannel` messages reach the
 pages of the same origin in every context of the process. IndexedDB is unavailable
 (`indexedDB` is undefined), and so are service workers: Servo keeps both behind prefs that mini

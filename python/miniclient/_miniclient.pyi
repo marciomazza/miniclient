@@ -6,6 +6,8 @@ class JavaScriptError(Exception):
     message: str
     stack: str | None
 
+CONTEXT_CLOSED: str
+
 def serve_windows() -> bool: ...
 def pump_windows() -> None: ...
 

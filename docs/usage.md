@@ -81,8 +81,9 @@ def test_two_users(browser):
 ```
 
 `close()` a context (or use it as a context manager) to close every page it opened. Left open, it
-lasts as long as any of its pages. What contexts do not keep apart yet is in
-[Known limitations](architecture.md#known-limitations).
+lasts until the context object and every page it opened are gone: a page by being closed or no
+longer referenced, the context object by no longer being referenced. What contexts do not keep
+apart yet is in [Known limitations](architecture.md#known-limitations).
 
 ### Async
 
@@ -96,7 +97,8 @@ async with AsyncBrowser() as browser, await browser.new_page("http://localhost/"
 ```
 
 `new_context()` gives an `AsyncContext`, whose `new_page()` is a coroutine too. Close it with
-`aclose()`, or use it in an `async with`.
+`aclose()` or in an `async with`; it also has the `close()` and the `with` of a context, and all
+four block until its pages are closed.
 
 Every page's requests run on the event loop the `AsyncBrowser` was created in, so an ASGI app
 reached through `httpx_transport` sees the loop its fixtures set up. Create it in the loop the

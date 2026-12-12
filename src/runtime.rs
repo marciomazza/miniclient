@@ -259,6 +259,9 @@ struct Engine {
     /// The data threads of each open context, which the views opened in it share.
     contexts: RefCell<HashMap<ContextId, Arc<DataThreads>>>,
     next_context: Cell<ContextId>,
+    /// The pages a closed context took along, until their `Page` closes them: they fail
+    /// saying that the context is closed.
+    closed_with_context: RefCell<HashSet<ViewId>>,
 }
 
 thread_local! {
@@ -371,6 +374,7 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         next_view: Cell::new(0),
         contexts: RefCell::default(),
         next_context: Cell::new(0),
+        closed_with_context: RefCell::default(),
     })
 }
 
@@ -389,7 +393,14 @@ fn forward_panics_to_servo(servo: &Servo) {
 }
 
 fn view(id: ViewId) -> Result<Rc<View>, EvalError> {
-    engine().views.borrow().get(&id).cloned().ok_or_else(closed)
+    let engine = engine();
+    (engine.views.borrow().get(&id).cloned()).ok_or_else(|| {
+        if engine.closed_with_context.borrow().contains(&id) {
+            EvalError::Other(CONTEXT_CLOSED.into())
+        } else {
+            closed()
+        }
+    })
 }
 
 /// Polls `ready` every millisecond until it answers, failing with `what` after `TIMEOUT`.
@@ -412,6 +423,9 @@ async fn poll_until<T>(
 fn closed() -> EvalError {
     EvalError::Other("the runtime is closed".into())
 }
+
+/// What a closed context answers, and so does each page it took along.
+pub const CONTEXT_CLOSED: &str = "the context is closed";
 
 fn js_error(name: &str, message: String) -> EvalError {
     EvalError::Js(Box::new(JsError {
@@ -623,6 +637,7 @@ async fn handle(command: Command) {
         Command::Shutdown { .. } => unreachable!("the engine loop handles Shutdown itself"),
         Command::Close { view: id, reply } => {
             remove_view(id);
+            engine().closed_with_context.borrow_mut().remove(&id);
             reply.send(()).ok();
         }
     }
@@ -649,6 +664,7 @@ fn remove_context(id: ContextId) {
         .map(|(id, _)| *id)
         .collect();
     drop(views);
+    engine.closed_with_context.borrow_mut().extend(&open);
     open.into_iter().for_each(remove_view);
 }
 
@@ -689,7 +705,7 @@ async fn open_view(
     // in between would leave it open.
     let data_threads = match context {
         Some(id) => (engine.contexts.borrow().get(&id).cloned())
-            .ok_or_else(|| EvalError::Other("the context is closed".into()))?,
+            .ok_or_else(|| EvalError::Other(CONTEXT_CLOSED.into()))?,
         None => engine.servo.new_data_threads(),
     };
     let delegate = Rc::new_cyclic(|me| Delegate {

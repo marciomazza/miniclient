@@ -2308,10 +2308,10 @@ where
             self.reject_shared_worker_connection(*request);
             return;
         };
-        // The script of a closed `WebView` runs a little longer, and its data threads are no
-        // longer known here.
         if self.shutting_down ||
             pipeline.webview_id != webview_id ||
+            // The script of a closed `WebView` runs a little longer, and its data threads are
+            // no longer known here.
             !self.webviews.contains_key(&webview_id) ||
             request.creation.init.inherited_secure_context.is_none()
         {

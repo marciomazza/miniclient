@@ -10,15 +10,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use _miniclient::browser::{Browser, Context, Page};
-use _miniclient::runtime::EvalError;
+use _miniclient::runtime::{CONTEXT_CLOSED, EvalError};
 use common::fetch_mock::MockFetchBackend;
 use common::{aeval_async, arun_async};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder};
-use net_traits::{FetchResponseMsg, NetworkError, ResourceThreads};
+use net_traits::{CoreResourceMsg, FetchResponseMsg, NetworkError, ResourceThreads};
 use servo::ServoUrl;
 use servo_base::generic_channel;
 use storage_traits::StorageThreads;
+use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::client_storage::ClientStorageThreadMessage;
+use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 
 const URL: &str = "http://testserver/";
@@ -82,6 +85,15 @@ async fn store(page: &Page, value: &str) {
     arun_async(page, &js).await;
     fetch_text(page, "/login").await;
     fetch_text(page, CACHED).await;
+}
+
+/// Waits for `pending` to answer no, failing with `what` after 20 s.
+async fn settled(what: &str, pending: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while pending() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[tokio::test]
@@ -199,7 +211,10 @@ async fn contexts_open_at_once_keep_their_site_data_apart() {
 async fn closing_a_context_closes_its_pages_and_drops_what_it_stored() {
     for preboot in [false, true] {
         let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), preboot);
-        let closed = async |page: &Page| page.find("body", None).await.is_err();
+        let closed = async |page: &Page| match page.find("body", None).await {
+            Err(EvalError::Other(message)) => message == CONTEXT_CLOSED,
+            _ => false,
+        };
         let refusal = async |context: &Context| match context.new_page(URL).await {
             Err(EvalError::Other(message)) => message,
             _ => panic!("a closed context opened a page"),
@@ -213,7 +228,7 @@ async fn closing_a_context_closes_its_pages_and_drops_what_it_stored() {
         store(&first, "1").await;
         context.close();
         assert!(closed(&first).await && closed(&second).await);
-        assert_eq!(refusal(&context).await, "the context is closed");
+        assert_eq!(refusal(&context).await, CONTEXT_CLOSED);
         context.close();
 
         // A page keeps its context open, with nothing of the closed one in it.
@@ -229,8 +244,8 @@ async fn closing_a_context_closes_its_pages_and_drops_what_it_stored() {
         let other = open.new_page(URL).await.unwrap();
         browser.close();
         assert!(closed(&page).await && closed(&other).await);
-        assert_eq!(refusal(&open).await, "the context is closed");
-        assert_eq!(refusal(&unused).await, "the context is closed");
+        assert_eq!(refusal(&open).await, CONTEXT_CLOSED);
+        assert_eq!(refusal(&unused).await, CONTEXT_CLOSED);
     }
 }
 
@@ -262,11 +277,7 @@ async fn an_iframe_of_another_site_keeps_to_the_cookies_of_its_context() {
         let seen = || mock.requests().into_iter().filter(|r| r.url == SEEN);
         let before = seen().count();
         let _page = context.new_page(URL).await.unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while seen().count() == before {
-            assert!(Instant::now() < deadline, "the iframe never fetched");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        settled("the iframe never fetched", || seen().count() == before).await;
         let request = seen().next_back().unwrap();
         let cookie = format!("user={user}");
         assert_eq!(request.header("x-document-cookie"), Some(cookie.as_str()));
@@ -335,8 +346,8 @@ async fn a_shared_worker_keeps_to_the_site_data_of_its_context() {
     assert_eq!(cached_hits(&mock), 2, "the second worker has no cache yet");
 }
 
-/// Nothing tests that pages keep their IndexedDB databases apart, as the test above does for
-/// the rest, so the pref that turns IndexedDB on stays off.
+/// Nothing tests that pages keep their IndexedDB databases apart, as the tests above do for
+/// cookies, web storage and the HTTP cache, so the pref that turns IndexedDB on stays off.
 #[tokio::test]
 async fn indexeddb_stays_unavailable() {
     let mock = MockFetchBackend::new();
@@ -374,11 +385,11 @@ fn a_fetch_for_exited_data_threads_does_not_stop_later_fetches() {
 /// which a data thread that never answers must not hang, nor keep the other threads running.
 #[test]
 fn dropping_data_threads_tells_each_to_exit_and_waits_for_none_forever() {
-    let (core, _core) = generic_channel::channel().unwrap();
-    let (client, _client) = generic_channel::channel().unwrap();
-    let (indexeddb, _indexeddb) = generic_channel::channel().unwrap();
+    let (core, core_messages) = generic_channel::channel().unwrap();
+    let (client, client_messages) = generic_channel::channel().unwrap();
+    let (indexeddb, indexeddb_messages) = generic_channel::channel().unwrap();
     let (web, web_messages) = generic_channel::channel().unwrap();
-    let (cache, _cache) = generic_channel::channel().unwrap();
+    let (cache, cache_messages) = generic_channel::channel().unwrap();
     let threads = servo::DataThreads::new(
         ResourceThreads::new(core),
         StorageThreads::new(client, indexeddb, web, cache),
@@ -389,8 +400,18 @@ fn dropping_data_threads_tells_each_to_exit_and_waits_for_none_forever() {
         drop(threads);
         dropped.send(())
     });
-    let told = web_messages.try_recv_timeout(Duration::from_secs(2));
+    let soon = Duration::from_secs(2);
+    let told = core_messages.try_recv_timeout(soon);
+    assert!(matches!(told, Ok(CoreResourceMsg::Exit(_))));
+    let told = client_messages.try_recv_timeout(soon);
+    assert!(matches!(told, Ok(ClientStorageThreadMessage::Exit(_))));
+    let told = indexeddb_messages.try_recv_timeout(soon);
+    let exit = |message| matches!(message, IndexedDBThreadMsg::Sync(SyncOperation::Exit(_)));
+    assert!(told.is_ok_and(exit));
+    let told = web_messages.try_recv_timeout(soon);
     assert!(matches!(told, Ok(WebStorageThreadMsg::Exit(_))));
+    let told = cache_messages.try_recv_timeout(soon);
+    assert!(matches!(told, Ok(CacheStorageThreadMessage::Exit(_))));
     assert!(drops.recv_timeout(Duration::from_secs(20)).is_ok());
 }
 
@@ -412,7 +433,8 @@ fn thread_count() -> usize {
 /// outlive them, then exit, taking their directory along.
 #[tokio::test]
 async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
-    const PAGES: usize = 30;
+    // Each opens and closes six pages.
+    const ROUNDS: usize = 10;
     let temp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("isolation_leak");
     let _ = std::fs::remove_dir_all(&temp);
     std::fs::create_dir_all(&temp).unwrap();
@@ -476,14 +498,8 @@ async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
         let pinged = pings();
         let page = browser.new_page(url).await.unwrap();
         // A worker starts after its page has loaded.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !url.ends_with("timer") && pings() == pinged {
-            assert!(
-                Instant::now() < deadline,
-                "the worker of {url} never fetched"
-            );
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        let waiting = || !url.ends_with("timer") && pings() == pinged;
+        settled(&format!("the worker of {url} never fetched"), waiting).await;
         tokio::time::sleep(Duration::from_millis(20)).await;
         drop(page);
     };
@@ -495,18 +511,11 @@ async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
         PANICS.fetch_add(1, Ordering::Relaxed);
         runtime_hook(info);
     }));
-    let settled = async |what: &str, grown: &dyn Fn() -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while grown() {
-            assert!(Instant::now() < deadline, "{what} of closed pages remain");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
     let open_and_close_each = async || {
         for path in ["timer", "worker", "shared", "connecting"] {
             open_and_close(&format!("http://testserver/{path}")).await;
         }
-        // Two pages on the same data threads, one of them closed by its context.
+        // Two pages on the same data threads, which go with the last of them and the context.
         let context = browser.new_context().await.unwrap();
         let first = context.new_page("http://testserver/shared").await.unwrap();
         let _second = context.new_page("http://testserver/timer").await.unwrap();
@@ -527,10 +536,12 @@ async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
     }
     let files = entries();
 
-    for _ in 0..PAGES / 3 {
+    for _ in 0..ROUNDS {
         open_and_close_each().await;
     }
-    settled("threads", &|| thread_count() > threads).await;
-    settled("temporary directories", &|| entries() > files).await;
+    let grown = || thread_count() > threads;
+    settled("threads of closed pages remain", grown).await;
+    let grown = || entries() > files;
+    settled("temporary directories of closed pages remain", grown).await;
     assert_eq!(PANICS.load(Ordering::Relaxed), 0);
 }

@@ -8,6 +8,7 @@ from typing import Any, Self, cast
 import httpx2 as httpx
 
 from miniclient._miniclient import (
+    CONTEXT_CLOSED,
     Browser as NativeBrowser,
     Context as NativeContext,
     Element as NativeElement,
@@ -279,7 +280,7 @@ class Context:
     def new_page(self, url: str) -> Page:
         """Open a page at `url`, fetching and loading its document as `goto()` does."""
         if self._loop.is_closed():
-            raise RuntimeError("the context is closed")
+            raise RuntimeError(CONTEXT_CLOSED)
         return Page(self._loop.run_until_complete(self._async.new_page(url)), self._loop)
 
     def close(self) -> None:

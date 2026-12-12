@@ -16,7 +16,8 @@ threads, started by the embedder with the factories Servo already has and handed
 constellation with each `WebView`, whose script threads get them in place of the process-wide
 ones. `Browser.new_context()` opens a context and a page from `Browser.new_page()` is alone in
 one, as in Playwright. That one mechanism keeps apart cookies (`HttpOnly` ones and those of
-iframes included), web storage and the HTTP cache, without touching Servo's `net` or `script`.
+iframes included), web storage and the HTTP cache, without touching how Servo's `net` and
+`script` handle them.
 
 The alternatives discarded:
 
@@ -34,7 +35,9 @@ The alternatives discarded:
 The trade-offs accepted with it:
 
 - The patch changes the constellation and the embedding API of Servo, and has to be merged
-  again on every Servo update.
+  again on every Servo update. It also changes the fetch thread in `shared/net/lib.rs`, which
+  serves every resource thread and must outlive one that exits, and `storage` exports the
+  factory of an in-memory group of storage threads.
 - A context costs five threads and a temporary directory while it lives. They can only go after
   the last script thread of the context has ended: a script thread runs a little longer than its
   `WebView` and panics on a closed channel.
