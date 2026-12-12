@@ -103,6 +103,10 @@ enum Command {
         replace: bool,
         reply: oneshot::Sender<EvalOutcome>,
     },
+    Url {
+        view: ViewId,
+        reply: oneshot::Sender<Result<String, EvalError>>,
+    },
     Find {
         view: ViewId,
         root: Option<String>,
@@ -479,6 +483,14 @@ async fn handle(command: Command) {
             let outcome = async {
                 let view = view(id)?;
                 view.unless_crashed(view.navigate(&url, replace)).await
+            }
+            .await;
+            reply.send(outcome).ok();
+        }
+        Command::Url { view: id, reply } => {
+            let outcome = async {
+                let view = view(id)?;
+                view.unless_crashed(view.url()).await
             }
             .await;
             reply.send(outcome).ok();
@@ -893,6 +905,17 @@ impl View {
                 BrowsingContextId::from(self.webview.id()),
                 command,
             ));
+    }
+
+    /// The URL of the current document. A page between documents has none, which WebDriver's
+    /// own command answers as "about:blank".
+    async fn url(&self) -> Result<String, EvalError> {
+        self.script_command(|reply| {
+            self.webview
+                .run_mini_script_command(MiniScriptCommand::GetUrl { reply })
+        })
+        .await?
+        .map_err(|error| refusal(error, None))
     }
 
     /// The WebDriver ids of the elements matching `selector` whose `textContent` contains
@@ -1504,6 +1527,16 @@ impl Handle {
             view: self.view,
             url: url.to_string(),
             replace,
+            reply,
+        });
+        rx
+    }
+
+    /// The URL of the current document.
+    pub(crate) fn send_url(&self) -> oneshot::Receiver<Result<String, EvalError>> {
+        let (reply, rx) = oneshot::channel();
+        send(Command::Url {
+            view: self.view,
             reply,
         });
         rx

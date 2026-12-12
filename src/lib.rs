@@ -118,9 +118,9 @@ struct Page(browser::Page);
 #[pymethods]
 impl Page {
     /// The current document URL (`location.href`).
-    async fn url(&self) -> PyResult<Py<PyAny>> {
-        let outcome = self.0.eval("location.href".into(), Wait::None).await;
-        Python::attach(|py| to_python(py, outcome))
+    async fn url(&self) -> PyResult<String> {
+        let outcome = self.0.url().await;
+        Python::attach(|py| outcome.map_err(|e| to_pyerr(py, e)))
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {

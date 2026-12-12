@@ -26,6 +26,55 @@ async fn eval_str(page: &_miniclient::browser::Page, src: &str) -> String {
 }
 
 #[tokio::test]
+async fn url_follows_the_history_api_and_the_fragment_at_once() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    assert_eq!(page.url().await.unwrap(), "http://localhost/blank");
+
+    for (change_js, expected) in [
+        (
+            "history.pushState({}, '', '/pushed')",
+            "http://localhost/pushed",
+        ),
+        (
+            "history.replaceState({}, '', '/replaced?q=1')",
+            "http://localhost/replaced?q=1",
+        ),
+        (
+            "location.hash = 'part'",
+            "http://localhost/replaced?q=1#part",
+        ),
+    ] {
+        page.eval(format!("{change_js}; void 0"), Wait::None)
+            .await
+            .unwrap();
+        assert_eq!(page.url().await.unwrap(), expected, "{change_js}");
+    }
+}
+
+#[tokio::test]
+async fn url_read_while_a_navigation_swaps_documents_is_of_one_of_the_two() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/next", "<p>next</p>");
+    let page = blank_page(&mock).await;
+
+    page.eval("location.href = '/next'; void 0".into(), Wait::None)
+        .await
+        .unwrap();
+
+    // The old document answers until the new one takes its place.
+    let started = std::time::Instant::now();
+    loop {
+        let url = page.url().await.unwrap();
+        if url == "http://localhost/next" {
+            break;
+        }
+        assert_eq!(url, "http://localhost/blank");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+}
+
+#[tokio::test]
 async fn goto_navigates() {
     let mock = MockFetchBackend::new();
     mock.html("http://localhost/next", "<p id=\"a\">hello</p>");
@@ -48,10 +97,7 @@ async fn goto_lands_on_the_redirect_target_url() {
     let page = blank_page(&mock).await;
 
     page.goto("http://localhost/login").await.unwrap();
-    assert_eq!(
-        eval_str(&page, "location.href").await,
-        "http://localhost/dash"
-    );
+    assert_eq!(page.url().await.unwrap(), "http://localhost/dash");
 }
 
 /// Unlike `goto()`, a navigation the page starts doesn't raise, as a Playwright `click()`

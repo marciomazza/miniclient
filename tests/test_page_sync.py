@@ -21,7 +21,7 @@ from miniclient.browser import Browser, Element
 
 
 def test_marshalling_smoke(browser: Browser, httpx_mock: HTTPXMock) -> None:
-    """Marshalling smoke test only: goto/find/find_all/attr/parent/fill each return the right
+    """Marshalling smoke test only: url/goto/find/find_all/attr/parent/fill each return the right
     Python shape (Element | None, list[Element], str | None) across the pyo3 boundary. The
     query/mutation behavior itself is already covered natively by
     tests/integration/browser_queries.rs and tests/integration/browser_navigation.rs against
@@ -31,6 +31,7 @@ def test_marshalling_smoke(browser: Browser, httpx_mock: HTTPXMock) -> None:
         html="<span id='s' data-x='1'>ok</span><input id='inp' value='old'><ul><li>a</li></ul>",
     )
     page = browser.new_page("http://localhost/page")
+    assert page.url == "http://localhost/page"
 
     el = page.find("#s")
     assert isinstance(el, Element)

@@ -182,6 +182,11 @@ impl Page {
         eval(&self.view, source, wait).await
     }
 
+    /// The URL of the current document, as `location.href` reads it.
+    pub async fn url(&self) -> Result<String, EvalError> {
+        self.view.send_url().await.unwrap_or_else(|_| Err(closed()))
+    }
+
     /// Return the first element matching `selector`, or `None` if nothing matches. `text`, when
     /// given, further restricts matches to elements whose `textContent` contains it.
     pub async fn find(
@@ -579,6 +584,29 @@ mod tests {
         assert_eq!(scripts_sent(), sent);
         assert!(PROBES.load(Ordering::Relaxed) > 0);
         assert_eq!(form.attr("data-asked").await.unwrap().as_deref(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn url_sends_no_javascript() {
+        let page = empty_page().await;
+        let sent = EVALUATIONS.load(Ordering::Relaxed);
+
+        assert_eq!(page.url().await.unwrap(), "http://localhost/");
+
+        assert_eq!(EVALUATIONS.load(Ordering::Relaxed), sent);
+    }
+
+    #[tokio::test]
+    async fn new_page_and_goto_send_no_javascript_but_settle_probes() {
+        let browser = browser();
+        let sent = scripts_sent();
+
+        let page = browser.new_page("/").await.unwrap();
+        page.goto("/next").await.unwrap();
+
+        assert_eq!(scripts_sent(), sent);
+        assert!(PROBES.load(Ordering::Relaxed) > 0);
+        assert_eq!(page.url().await.unwrap(), "http://localhost/next");
     }
 
     #[tokio::test]
