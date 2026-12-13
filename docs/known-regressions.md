@@ -6,6 +6,13 @@ compares the DOM and the htmx requests of both after each `click`, `fill`, `type
 `select_option` and dispatched event; it passes on Servo. The entries below are what it does not
 see, each with its cause.
 
+## Install
+
+- **On Linux, mini needs the system's EGL library**, `libEGL.so.1`, which the previous engine did
+  not: without it every call fails naming the packages to install, `libegl1` and
+  `libegl-mesa0` on Debian and Ubuntu. Cause: Servo renders through EGL and loads it at run
+  time.
+
 ## Input events
 
 - **Pointer boundary events come in another order.** Moving onto an element, Servo fires

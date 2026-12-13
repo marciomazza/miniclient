@@ -283,6 +283,12 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
         .build()
         .expect("failed to build the engine thread's tokio runtime");
     let local = tokio::task::LocalSet::new();
+    #[cfg(target_os = "linux")]
+    if let Err(message) = require_library(&[c"libEGL.so.1", c"libEGL.so"], "libegl1 libegl-mesa0") {
+        // Leaving drops the command channel, so every call fails with this message.
+        START_ERROR.set(message).ok();
+        return;
+    }
     local.block_on(&tokio, async move {
         ENGINE.with(|cell| *cell.borrow_mut() = Some(build_engine(Waker(notify.clone()))));
         // Mesa closes its EGL display in an exit handler it registers when the rendering context
@@ -325,6 +331,28 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
     });
 }
 
+/// Why the engine thread could not start, which every call answers instead of "closed".
+static START_ERROR: OnceLock<String> = OnceLock::new();
+
+/// Fails naming the packages to install when the dynamic loader finds none of `names`, the
+/// ones Servo's rendering tries in turn, as it would otherwise panic deep inside surfman.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn require_library(names: &[&std::ffi::CStr], packages: &str) -> Result<(), String> {
+    // SAFETY: each name is a valid C string; the handle stays open, as the engine loads the
+    // same library next.
+    if names
+        .iter()
+        .all(|name| unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY) }.is_null())
+    {
+        return Err(format!(
+            "{} not found: install it (Debian/Ubuntu: apt-get install {packages})",
+            names[0].to_string_lossy()
+        ));
+    }
+    Ok(())
+}
+
 fn build_engine(waker: Waker) -> Rc<Engine> {
     // Servo's TLS stack needs a provider even though every load is intercepted, so the
     // smallest one does; its lack of post-quantum key exchange never matters here.
@@ -332,8 +360,17 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
     let _ =
         rustls::crypto::CryptoProvider::install_default(rustls::crypto::ring::default_provider());
     let rendering: Rc<dyn RenderingContext> = Rc::new(
-        SoftwareRenderingContext::new(PhysicalSize::new(1280, 800))
-            .expect("software rendering context"),
+        SoftwareRenderingContext::new(PhysicalSize::new(1280, 800)).unwrap_or_else(|error| {
+            let hint = if cfg!(target_os = "linux") {
+                ": it may lack an EGL driver (Debian/Ubuntu: apt-get install libegl-mesa0)"
+            } else {
+                ""
+            };
+            let message = format!("no software rendering context, {error:?}{hint}");
+            // The panic drops the command channel, so every call fails with this message.
+            START_ERROR.set(message.clone()).ok();
+            panic!("{message}")
+        }),
     );
     rendering
         .make_current()
@@ -420,8 +457,13 @@ async fn poll_until<T>(
     }
 }
 
-fn closed() -> EvalError {
-    EvalError::Other("the runtime is closed".into())
+pub(crate) fn closed() -> EvalError {
+    EvalError::Other(
+        START_ERROR
+            .get()
+            .map_or("the runtime is closed", String::as_str)
+            .into(),
+    )
 }
 
 /// What a closed context answers, and so does each page it took along.
@@ -1785,6 +1827,17 @@ mod tests {
 
     use super::{EvalError, Handle, Wait, close, open};
     use crate::ops::{FetchBackend, FetchRequest, FetchResponse};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_library_names_the_packages_to_install() {
+        let message = super::require_library(&[c"libmini-missing.so.1"], "mini-missing");
+        assert_eq!(
+            message.unwrap_err(),
+            "libmini-missing.so.1 not found: install it \
+             (Debian/Ubuntu: apt-get install mini-missing)"
+        );
+    }
 
     #[test]
     fn a_view_whose_first_load_fails_is_closed() {

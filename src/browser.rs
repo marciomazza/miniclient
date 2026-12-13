@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use url::Url;
 
 use crate::headed;
-use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait};
+use crate::runtime::{self, Backend, EvalError, EvalOutcome, Wait, closed};
 
 fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("a &str always serializes to JSON")
@@ -51,10 +51,6 @@ async fn eval(view: &runtime::Handle, source: String, wait: Wait) -> EvalOutcome
     view.send_eval(source, wait)
         .await
         .unwrap_or_else(|_| Err(closed()))
-}
-
-fn closed() -> EvalError {
-    EvalError::Other("the runtime is closed".into())
 }
 
 /// Holds still for `MINI_SLOWMO_MS` after a page action, so a run can be followed by eye.

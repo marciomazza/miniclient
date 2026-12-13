@@ -36,6 +36,8 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
   number.
 - `fill()` on an `<input>` or `<textarea>` inside a `<fieldset disabled>` fails with "Element is
   not editable".
+- On Linux, mini needs the system's `libEGL.so.1` (`apt-get install libegl1 libegl-mesa0`);
+  without it every call fails saying which packages to install.
 
 ### Added
 
