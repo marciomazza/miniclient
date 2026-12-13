@@ -876,6 +876,9 @@ impl View {
     fn loading(&self) -> bool {
         self.webview.load_status() != LoadStatus::Complete
             || self.delegate.loads_completed.get() < self.delegate.loads_expected.get()
+            // The script thread reports a load complete before the constellation has made the
+            // first document active, and an eval sent in between fails.
+            || self.webview.url().is_none()
     }
 
     async fn settle_loads(&self) -> Result<(), EvalError> {
