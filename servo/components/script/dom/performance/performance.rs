@@ -42,6 +42,7 @@ use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::performance::performancetiming::PerformanceTiming;
 use crate::dom::window::Window;
+use crate::event_loop::mini_handlers::{clock_origin, now};
 
 /// Implementation of a list of PerformanceEntry items shared by the
 /// Performance and PerformanceObserverEntryList interfaces implementations.
@@ -619,12 +620,13 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
 
     /// <https://w3c.github.io/hr-time/#dom-performance-now>
     fn Now(&self) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp(CrossProcessInstant::now())
+        self.to_dom_high_res_time_stamp(now(&self.global()))
     }
 
     /// <https://www.w3.org/TR/hr-time-2/#dom-performance-timeorigin>
     fn TimeOrigin(&self) -> DOMHighResTimeStamp {
-        (self.time_origin - CrossProcessInstant::epoch()).to_dom_high_res_time_stamp()
+        let origin = self.time_origin + clock_origin(&self.global());
+        (origin - CrossProcessInstant::epoch()).to_dom_high_res_time_stamp()
     }
 
     /// <https://www.w3.org/TR/performance-timeline-2/#dom-performance-getentries>
@@ -765,13 +767,13 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
                     } else {
                         // Step 2.4 Otherwise, let end time be the value that would be returned by the
                         // Performance object’s now() method.
-                        CrossProcessInstant::now()
+                        now(&self.global())
                     }
                 },
                 _ => {
                     // Step 2.4 Otherwise, let end time be the value that would be returned by the
                     // Performance object’s now() method.
-                    CrossProcessInstant::now()
+                    now(&self.global())
                 },
             }
         };

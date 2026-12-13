@@ -51,6 +51,7 @@ use crate::dom::node::{Node, NodeTraits};
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::types::{KeyboardEvent, PointerEvent, UserActivation};
 use crate::dom::window::Window;
+use crate::event_loop::mini_handlers::clock_gained;
 use crate::tasks::task::TaskOnce;
 
 /// Number of event path segments stored inline.
@@ -1142,9 +1143,14 @@ impl EventMethods<crate::DomTypeHolder> for Event {
 
     /// <https://dom.spec.whatwg.org/#dom-event-timestamp>
     fn TimeStamp(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.global()
+        // shortcut: the page clock's gain is read here, not at the event's creation, which
+        // differ only for an event kept while the clock advanced; record it per event if a page
+        // compares those.
+        let global = self.global();
+        let gained = clock_gained(&global);
+        global
             .performance(cx)
-            .to_dom_high_res_time_stamp(self.time_stamp)
+            .to_dom_high_res_time_stamp(self.time_stamp + gained)
     }
 
     /// <https://dom.spec.whatwg.org/#dom-event-initevent>

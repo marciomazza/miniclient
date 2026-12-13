@@ -5543,7 +5543,7 @@ impl Document {
             cx,
             &self.global(),
             visibility_state,
-            CrossProcessInstant::now(),
+            crate::event_loop::mini_handlers::now(&self.global()),
         );
         self.window
             .Performance(cx)

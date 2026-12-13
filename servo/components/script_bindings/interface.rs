@@ -10,14 +10,16 @@ use std::ptr::{self, NonNull};
 
 use js::error::throw_type_error;
 use js::glue::UncheckedUnwrapObject;
-use js::jsapi::JS::CompartmentIterResult;
+use js::jsapi::JS::{
+    CompartmentIterResult, RTPCallerTypeToken, SetRealmReduceTimerPrecisionCallerType,
+};
 use js::jsapi::{
     CallArgs, CheckedUnwrapStatic, Compartment, CompartmentSpecifier, GetNonCCWObjectGlobal,
-    GetRealmGlobalOrNull, HandleObject as RawHandleObject, IsSharableCompartment,
-    IsSystemCompartment, JS_GetFunctionObject, JS_NewStringCopyN, JS_SetReservedSlot, JSClass,
-    JSClassOps, JSContext, JSFUN_CONSTRUCTOR, JSFunctionSpec, JSObject, JSPROP_PERMANENT,
-    JSPROP_READONLY, JSPROP_RESOLVING, JSPropertySpec, JSString, JSTracer, ObjectOps,
-    OnNewGlobalHookOption, SymbolCode, TrueHandleValue, Value, jsid,
+    GetObjectRealmOrNull, GetRealmGlobalOrNull, HandleObject as RawHandleObject,
+    IsSharableCompartment, IsSystemCompartment, JS_GetFunctionObject, JS_NewStringCopyN,
+    JS_SetReservedSlot, JSClass, JSClassOps, JSContext, JSFUN_CONSTRUCTOR, JSFunctionSpec,
+    JSObject, JSPROP_PERMANENT, JSPROP_READONLY, JSPROP_RESOLVING, JSPropertySpec, JSString,
+    JSTracer, ObjectOps, OnNewGlobalHookOption, SymbolCode, TrueHandleValue, Value, jsid,
 };
 use js::jsval::{JSVal, NullValue, PrivateValue};
 use js::realm::AutoRealm;
@@ -179,6 +181,14 @@ pub(crate) unsafe fn create_global_object<D: DomTypes>(
         )
     });
     assert!(!rval.is_null());
+    // `Date` reads the time through an embedder's time precision callback in every realm, and
+    // SpiderMonkey aborts the process in a realm that has no caller type.
+    unsafe {
+        SetRealmReduceTimerPrecisionCallerType(
+            GetObjectRealmOrNull(rval.get()),
+            RTPCallerTypeToken { value: 0 },
+        )
+    };
 
     // Initialize the reserved slots before doing anything that can GC, to
     // avoid getting trace hooks called on a partially initialized object.

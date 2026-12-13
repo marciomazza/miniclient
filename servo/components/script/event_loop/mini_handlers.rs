@@ -10,7 +10,10 @@ use html5ever::local_name;
 use js::context::JSContext;
 use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
 use js::error::throw_type_error;
-use js::jsapi::{CallArgs, JSObject};
+use js::jsapi::{
+    CallArgs, CurrentGlobalOrNull, JSContext as RawJSContext, JSObject, RTPCallerTypeToken,
+    SetReduceMicrosecondTimePrecisionCallback,
+};
 use js::jsval::{JSVal, ObjectValue, UndefinedValue};
 use js::rust::wrappers2::{
     JS_ClearPendingException, JS_GetPendingException, JS_NewPlainObject, JS_ParseJSON,
@@ -19,6 +22,7 @@ use js::rust::{HandleValue, MutableHandleValue};
 use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
 use script_bindings::js::{JS_DefineProperty, JS_GetProperty, PropertyFlags};
 use script_bindings::reflector::DomObject;
+use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, WebViewId};
 use servo_config::pref;
 use style::animation::{AnimationState as StyloState, KeyframesIterationState};
@@ -566,7 +570,7 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
     }
     // SAFETY: `cx` is in the realm of `global`, where the object is created.
     rooted!(&in(cx) let native = unsafe { JS_NewPlainObject(cx) });
-    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 7] = [
+    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 5] = [
         (c"notify", |cx| {
             crate::native_raw_obj_fn!(cx, notify, c"notify", 0, 0)
         }),
@@ -578,12 +582,6 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
         }),
         (c"animations", |cx| {
             crate::native_raw_obj_fn!(cx, animations, c"animations", 1, 0)
-        }),
-        (c"clock", |cx| {
-            crate::native_raw_obj_fn!(cx, clock, c"clock", 0, 0)
-        }),
-        (c"clockOrigin", |cx| {
-            crate::native_raw_obj_fn!(cx, clock_origin, c"clockOrigin", 0, 0)
         }),
         (c"advanceClock", |cx| {
             crate::native_raw_obj_fn!(cx, advance_clock, c"advanceClock", 2, 0)
@@ -770,33 +768,50 @@ pub(crate) fn page_clock(global: &GlobalScope) -> Duration {
     })
 }
 
-/// The page's virtual clock, in ms.
-#[expect(unsafe_code)]
-fn clock(cx: &mut JSContext, args: CallArgs) -> bool {
-    let Some(window) = calling_window() else {
-        return not_in_a_window(cx);
-    };
-    let ms = page_clock(window.upcast()).whole_milliseconds() as f64;
-    // SAFETY: the return value is rooted by the call.
-    ms.to_jsval(cx, unsafe { MutableHandleValue::from_raw(args.rval()) });
-    true
+/// What the page clock gained since `global`'s document began, which its `performance.now()`
+/// and event times count along with real time. A worker keeps real time there.
+pub(crate) fn clock_gained(global: &GlobalScope) -> Duration {
+    match global.is::<Window>() {
+        true => page_clock(global) - clock_origin(global),
+        false => Duration::ZERO,
+    }
 }
 
-/// The `clock()` the calling document started at, which its timeline and `performance.now()`
-/// count from.
+/// How far the page clock had run ahead when `global`'s document began, which its
+/// `performance.timeOrigin` counts so that it plus `performance.now()` keeps up with `Date`.
+pub(crate) fn clock_origin(global: &GlobalScope) -> Duration {
+    global
+        .downcast::<Window>()
+        .map_or(Duration::ZERO, |window| {
+            window.Document().Timeline().clock_origin()
+        })
+}
+
+/// The current high resolution time of `global`, on the clock its `performance.now()` reads.
+pub(crate) fn now(global: &GlobalScope) -> CrossProcessInstant {
+    CrossProcessInstant::now() + clock_gained(global)
+}
+
+/// Has `Date` read the page's virtual clock in every realm, from the first page on.
 #[expect(unsafe_code)]
-fn clock_origin(cx: &mut JSContext, args: CallArgs) -> bool {
-    let Some(window) = calling_window() else {
-        return not_in_a_window(cx);
-    };
-    let ms = window
-        .Document()
-        .Timeline()
-        .clock_origin()
-        .whole_milliseconds() as f64;
-    // SAFETY: the return value is rooted by the call.
-    ms.to_jsval(cx, unsafe { MutableHandleValue::from_raw(args.rval()) });
-    true
+pub(crate) fn install_date_clock() {
+    // SAFETY: every realm gets a caller type as it is created, as the callback requires. A panic
+    // in the callback aborts the process, as it cannot unwind into SpiderMonkey.
+    unsafe { SetReduceMicrosecondTimePrecisionCallback(Some(date_now)) };
+}
+
+/// Gives `Date` the virtual clock of its page. SpiderMonkey calls this for each read of the
+/// current time, in the realm reading it.
+#[expect(unsafe_code)]
+unsafe extern "C" fn date_now(now: f64, _: RTPCallerTypeToken, cx: *mut RawJSContext) -> f64 {
+    // SAFETY: SpiderMonkey passes the context the `Date` runs in.
+    let global = unsafe { CurrentGlobalOrNull(cx) };
+    if global.is_null() {
+        return now;
+    }
+    // SAFETY: a realm's global is a live global object.
+    let global = unsafe { GlobalScope::from_object(global) };
+    now + page_clock(&global).whole_microseconds() as f64
 }
 
 /// Runs the page's virtual clock ahead by whole `ms`, from its top-level document only, and

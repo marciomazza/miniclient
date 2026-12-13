@@ -181,5 +181,7 @@ pub fn init() -> JSEngineSetup {
 
     raise_file_handle_limit();
 
-    JSEngineSetup::default()
+    let setup = JSEngineSetup::default();
+    crate::event_loop::mini_handlers::install_date_clock();
+    setup
 }
