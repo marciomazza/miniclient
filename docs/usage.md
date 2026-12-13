@@ -271,28 +271,34 @@ and intervals are not waited for.
 
 ### The virtual clock
 
-A debounce or an htmx `delay:` would make every action wait out its timer. Instead, once a page
-has nothing pending but timers, with at least one of up to 1 s, mini advances the page's clock to
-the timer due first and fires it at once, then settles again, as Playwright's
+A debounce, an htmx `delay:` or a fade would make every action wait out its timer or its CSS
+animation. Instead, once a page has nothing pending but timers and finite CSS animations or
+transitions, with at least one of up to 1 s (delay included), mini advances the page's clock to the
+timer or the animation end due first and fires it at once, then settles again, as Playwright's
 `clock.fast_forward()` does. The page sees the events it would see in a browser, in the same
 order:
 
 - timers fire by due time, the first scheduled first on a tie, one task at a time; those they
   schedule take their turn, and a longer timer or an interval due earlier fires first;
-- `Date`, `Date.now()`, `performance.now()`, `requestAnimationFrame` times and event `timeStamp`s
-  read the advanced clock, so a timer never finds less time gone by than its delay;
+- an animation's end event comes at the frame after the clock reaches its end, so a timer due at
+  the same time fires first, as in a browser. A transition starts at the frame after the style
+  change, so a `setTimeout` as long as it fires within a frame of its end, with the end event
+  right after;
+- `Date`, `Date.now()`, `performance.now()`, `requestAnimationFrame` times, event `timeStamp`s,
+  `document.timeline` and CSS animations read the advanced clock, so a timer never finds less
+  time gone by than its delay;
 - the clock never moves while a request or a load is pending, including an image or script the
   page added after its load: I/O stays in real time, and so do the keys of one `type()`, which no
   settle comes between.
 
 One settle advances the clock by at most 30 s, the time it waits before failing, so a timer that
 keeps rescheduling itself is waited out in real time from there on, as without the virtual clock.
-Intervals alone never make a settle wait, nor advance the clock.
+Intervals and infinite animations alone never make a settle wait, nor advance the clock.
 
-What does not follow the virtual clock: CSS animations and `document.timeline`, which run in real
-time; and a new document, which starts with the real time again, so `Date` steps back by the time
-advanced in the previous one. A page in a window (`MINI_HEADED`) keeps real time, and so does a
-`Browser` created with `virtual_clock=False`.
+The clock belongs to the page, not to its document: after a navigation `Date` goes on from where
+it was, while `performance.now()` and `document.timeline` start again from zero. A page in a
+window (`MINI_HEADED`) keeps real time, and so does a `Browser` created with
+`virtual_clock=False`; a settle there still waits for short finite animations, in real time.
 
 ## Submitting forms
 

@@ -45,8 +45,9 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   and its pages are gone.
 - `src/mini.js` is injected into every page as a user script, with what `eval()` runs through
   and the fetch, XHR and timer wrappers settle counts. It reaches the engine through
-  `MINI_HOOKS` (`servo/components/shared/embedder/mini.rs`), called on the page's script
-  thread: the wake of a wait on the page, and the Rust functions registered on it.
+  `MINI_HOOKS` and `MINI_CLOCK` (`servo/components/shared/embedder/mini.rs`), called on the
+  page's script thread: the wake of a wait on the page, the Rust functions registered on it,
+  the page's virtual clock and the CSS animations a settle waits for.
 - **Network**: each `WebView`'s `Delegate` (`src/runtime.rs`) answers every load, in order: the
   blank boot page, the `mounts`, then the fetch backend at Servo's
   HTTP layer, so Servo still applies redirects, CORS, cookies and Referer. Servo never opens a

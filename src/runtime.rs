@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,12 +18,12 @@ use keyboard_types::webdriver::{Event as KeysEvent, send_keys};
 use pyo3::Python;
 use servo::{
     DataThreads, ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    JSValue, JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MINI_HOOKS, MiniHooks,
-    MiniScriptCommand, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, Thrown,
-    UrlRequest, UserContentManager, UserScript, WebDriverCommandMsg, WebDriverScriptCommand,
-    WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
-    WebViewPoint,
+    JSValue, JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MINI_CLOCK, MINI_HOOKS,
+    MiniClock, MiniHooks, MiniScriptCommand, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseMoveEvent, NavigationRequest, RenderingContext, Servo, ServoBuilder,
+    SoftwareRenderingContext, Thrown, UrlRequest, UserContentManager, UserScript,
+    WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad, WebResourceResponse, WebView,
+    WebViewBuilder, WebViewDelegate, WebViewId, WebViewPoint,
 };
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::BrowsingContextId;
@@ -1418,6 +1419,10 @@ struct PageHooks {
     progress: watch::Sender<()>,
     /// The Rust functions each document of the page gets as globals.
     functions: Mutex<HashMap<String, Arc<RustCallable>>>,
+    /// How many ms settles have run the page's clock ahead of real time. A global of the page
+    /// keeps it from its first read of the time, so one still running after the page closed
+    /// reads the last time, not real time.
+    clock: Arc<AtomicU64>,
 }
 
 /// The hooks of each open page.
@@ -1475,6 +1480,9 @@ fn install_hooks() {
             let functions = functions.expect("no panic while the functions are touched");
             functions.keys().cloned().collect()
         }),
+    });
+    MINI_CLOCK.get_or_init(|| MiniClock {
+        clock: Box::new(|page| hooks_of(page).map(|hooks| hooks.clock.clone())),
     });
 }
 

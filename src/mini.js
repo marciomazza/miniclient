@@ -38,9 +38,8 @@
     // shortcut: a media element fires none of these, and an element outside the document fires
     // them off it, so those wait for the settle's recheck; hook them if needed.
     for (const type of ["load", "error"]) document.addEventListener(type, wakeIfIdle, true);
-    // Finite CSS animations and transitions of up to 1 s hold a settle as I/O does, and so does
-    // each of their events until it is dispatched.
-    const animationsHeld = () => native.animations(1000)[0];
+    // Finite CSS animations and transitions of up to 1 s hold a settle as short timers do, and
+    // their events hold its clock until dispatched, so they come before later timers.
     for (const type of [
         ...["animationstart", "animationiteration", "animationend", "animationcancel"],
         ...["transitionrun", "transitionstart", "transitionend", "transitioncancel"],
@@ -77,18 +76,21 @@
         }
     };
 
-    // Settles advance this offset to fire short timers at once; every page clock adds it, so no
-    // timer sees less time gone by than its delay. Whole milliseconds keep `Date` exact.
-    let clockOffset = 0;
+    // Settles run the page's engine-kept clock ahead, in whole ms so `Date` stays exact; every
+    // page clock and CSS animation reads it, so no timer sees less time gone by than its delay.
+    // This document counts from where the clock stood when it began, as its timeline does.
+    const clock = native.clock;
+    const clockOrigin = native.clockOrigin();
+    const gained = () => clock() - clockOrigin;
     const realNow = performance.now.bind(performance);
-    const virtualNow = () => realNow() + clockOffset;
+    const virtualNow = () => realNow() + gained();
     const performanceNow = Performance.prototype.now;
     Performance.prototype.now = function () {
-        return performanceNow.call(this) + clockOffset;
+        return performanceNow.call(this) + gained();
     };
     const Date_ = Date;
     const dateNow = Date_.now;
-    Date_.now = () => dateNow() + clockOffset;
+    Date_.now = () => dateNow() + clock();
     globalThis.Date = new Proxy(Date_, {
         construct: (target, args, newTarget) =>
             Reflect.construct(target, args.length ? args : [Date_.now()], newTarget),
@@ -98,7 +100,7 @@
     const requestAnimationFrame_ = globalThis.requestAnimationFrame;
     globalThis.requestAnimationFrame = function (callback) {
         if (typeof callback !== "function") return requestAnimationFrame_.call(this, callback);
-        return requestAnimationFrame_.call(this, (time) => callback(time + clockOffset));
+        return requestAnimationFrame_.call(this, (time) => callback(time + gained()));
     };
     // shortcut: adds the offset at read rather than at the event's creation, which differ only
     // for an event kept across a settle; record it per event if a page compares those.
@@ -106,7 +108,7 @@
     Object.defineProperty(Event.prototype, "timeStamp", {
         ...timeStamp,
         get() {
-            return timeStamp.get.call(this) + clockOffset;
+            return timeStamp.get.call(this) + gained();
         },
     });
 
@@ -171,11 +173,11 @@
         clearTimeout_.call(globalThis, forget(id)?.engine ?? id);
         wakeIfIdle();
     };
-    // Fires the timer due first, long ones and intervals included so none fires out of order;
-    // the first armed wins a tie, as in the engine. One at a time, so what it queues comes
-    // before the next. Answers false once the step would overrun the settle's `budget` (ms).
+    // Fires the timer due first, long ones and intervals included, the first armed on a tie, or
+    // runs the clock to the end of a finite CSS animation due before it, for the next frame to
+    // end. Answers false once the step would overrun the settle's `budget` (ms).
     let advanced = 0;
-    const fastForward = (budget) => {
+    const fastForward = (budget, animationEnd) => {
         let next;
         for (const timer of scheduled.values())
             if (
@@ -184,13 +186,17 @@
                 (timer.due === next.due && timer.order < next.order)
             )
                 next = timer;
-        const step = Math.max(0, Math.ceil(next.due - virtualNow()));
+        const now = virtualNow();
+        const animationFirst = animationEnd >= 0 && (!next || now + animationEnd < next.due);
+        const step = Math.max(0, Math.ceil(animationFirst ? animationEnd : next.due - now));
         if (advanced + step > budget) {
             advanced = budget;
             return false;
         }
         advanced += step;
-        clockOffset += step;
+        // Events of an animation ending within the timer's ms wait for the timer to run first.
+        native.advanceClock(step, animationFirst);
+        if (animationFirst) return true;
         clearTimeout_.call(globalThis, next.engine);
         next.engine = setTimeout_.call(globalThis, next.fire, 0);
         next.hurried = true;
@@ -376,17 +382,17 @@
             probe = null;
             advanced = 0;
         }
-        const held = animationsHeld();
-        const count = timers.size + requests + hurried + held;
+        const [held, animationEnd, events] = native.animations(1000);
+        const count = timers.size + requests + hurried + held + events;
         const advance = advanced < budget && document.readyState === "complete";
-        if (requests || hurried || held || (count && !advance)) {
+        if (requests || hurried || events || (count && !advance)) {
             probe = null;
             return notYet(count);
         }
         if (probe?.done) {
             probe = null;
             if (!count) return 0;
-            fastForward(budget);
+            fastForward(budget, animationEnd);
             return notYet(count);
         }
         if (!probe) {
