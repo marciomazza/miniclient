@@ -361,6 +361,11 @@ impl AnimationManager {
             .sum()
     }
 
+    /// The events queued for the next update of the rendering to dispatch.
+    pub(crate) fn pending_event_count(&self) -> usize {
+        self.pending_events.borrow().len()
+    }
+
     /// Walk through the list of pending animations and start all of the ones that
     /// have left the delay phase.
     fn start_pending_animations(

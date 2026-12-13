@@ -757,6 +757,11 @@ impl Paint {
             .render(&self.time_profiler_chan);
     }
 
+    /// Start the next frame without rendering the WebRender scene.
+    pub fn skip_render(&self, webview_id: WebViewId) {
+        self.painter_mut(webview_id.into()).skip_render();
+    }
+
     /// Get the message receiver for this [`Paint`].
     pub fn receiver(&self) -> &RoutedReceiver<PaintMessage> {
         &self.paint_receiver

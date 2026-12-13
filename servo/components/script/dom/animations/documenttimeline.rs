@@ -69,10 +69,12 @@ impl DocumentTimeline {
 
     /// Updates the value of the `AnimationTimeline` to the current clock time.
     pub(crate) fn update(&self, window: &Window) {
-        let duration_since_time_origin =
-            CrossProcessInstant::now() - window.navigation_start() - self.origin_offset;
-        self.animation_timeline
-            .set_current_time(duration_since_time_origin);
+        self.animation_timeline.set_current_time(self.now(window));
+    }
+
+    /// The current clock time, which [`Self::update`] gives the timeline.
+    pub(crate) fn now(&self, window: &Window) -> Duration {
+        CrossProcessInstant::now() - window.navigation_start() - self.origin_offset
     }
 
     /// Increments the current value of the timeline by a specific number of seconds.

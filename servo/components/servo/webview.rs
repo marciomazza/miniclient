@@ -784,6 +784,13 @@ impl WebView {
         self.servo().paint().render(self.id());
     }
 
+    /// Answer [`WebViewDelegate::notify_new_frame_ready`] without painting, for an embedder
+    /// that shows nothing. Animations and other work waiting for the next frame to start carry
+    /// on as if the [`WebView`] had painted.
+    pub fn skip_paint(&self) {
+        self.servo().paint().skip_render(self.id());
+    }
+
     /// Get the [`UserContentManager`] associated with this [`WebView`].
     pub fn user_content_manager(&self) -> Option<Rc<UserContentManager>> {
         self.inner().user_content_manager.clone()

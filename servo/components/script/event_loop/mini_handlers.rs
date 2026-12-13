@@ -20,6 +20,7 @@ use script_bindings::js::{JS_DefineProperty, JS_GetProperty, PropertyFlags};
 use script_bindings::reflector::DomObject;
 use servo_base::id::{PipelineId, WebViewId};
 use servo_config::pref;
+use style::animation::{AnimationState as StyloState, KeyframesIterationState};
 use style::invalidation::element::restyle_hints::RestyleHint;
 use stylo_atoms::Atom;
 use webdriver::error::ErrorStatus;
@@ -53,6 +54,7 @@ use crate::dom::bindings::codegen::Bindings::SVGElementBinding::SVGElementMethod
 use crate::dom::bindings::codegen::Bindings::SubmitEventBinding::{
     SubmitEventInit, SubmitEventMethods,
 };
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::error::{Error, Fallible, throw_dom_exception};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -68,10 +70,11 @@ use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::types::{
-    FocusEvent, HTMLFormElement, HTMLSelectElement, InputEvent, KeyboardEvent, MathMLElement,
-    MouseEvent, SVGElement, SubmitEvent, Window,
+    Document, FocusEvent, HTMLFormElement, HTMLSelectElement, InputEvent, KeyboardEvent,
+    MathMLElement, MouseEvent, SVGElement, SubmitEvent, Window,
 };
 use crate::event_loop::document_collection::DocumentCollection;
+use crate::event_loop::script_thread::with_script_thread;
 use crate::event_loop::webdriver_handlers::get_known_element;
 use crate::realms::enter_auto_realm;
 
@@ -551,10 +554,9 @@ fn dispatch_event(
     Ok(())
 }
 
-/// Gives the user scripts about to run the global `__miniNative`, with the embedder's
-/// `MINI_HOOKS` as `notify()`, `call(name, json)` and `names()`. mini's script takes it off the
-/// global before the page's own scripts run. On failure the global stays unset and no exception
-/// is left pending for the scripts.
+/// Gives the user scripts about to run the global `__miniNative`, mini's natives, which its script
+/// takes off the global before the page's own run. On failure the global stays unset, with no
+/// exception left pending.
 #[expect(unsafe_code)]
 pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
     if MINI_HOOKS.get().is_none() {
@@ -562,7 +564,7 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
     }
     // SAFETY: `cx` is in the realm of `global`, where the object is created.
     rooted!(&in(cx) let native = unsafe { JS_NewPlainObject(cx) });
-    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 3] = [
+    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 4] = [
         (c"notify", |cx| {
             crate::native_raw_obj_fn!(cx, notify, c"notify", 0, 0)
         }),
@@ -571,6 +573,9 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
         }),
         (c"names", |cx| {
             crate::native_raw_obj_fn!(cx, names, c"names", 0, 0)
+        }),
+        (c"animations", |cx| {
+            crate::native_raw_obj_fn!(cx, animations, c"animations", 1, 0)
         }),
     ];
     // Each function is rooted before the next allocation, which may collect garbage.
@@ -619,6 +624,20 @@ fn notify(_cx: &mut JSContext, args: CallArgs) -> bool {
     true
 }
 
+/// Wakes the waits on the page `global` belongs to, for progress that fires no event to wake
+/// them, such as the end of a CSS image load.
+pub(crate) fn wake(global: &GlobalScope) {
+    if let Some((hooks, page)) = hooks(global, true) {
+        (hooks.notify)(page);
+    }
+}
+
+/// Throws for a native called outside a window, where mini's script never calls it.
+fn not_in_a_window(cx: &mut JSContext) -> bool {
+    throw_type_error(cx, c"mini's natives run in a window only");
+    false
+}
+
 /// Rust functions serve the top-level document only, as a frame may be another site's.
 #[expect(unsafe_code)]
 fn call(cx: &mut JSContext, args: CallArgs) -> bool {
@@ -631,8 +650,7 @@ fn call(cx: &mut JSContext, args: CallArgs) -> bool {
         )
     };
     let Some(global) = GlobalScope::current() else {
-        throw_type_error(cx, c"mini's natives run in a window only");
-        return false;
+        return not_in_a_window(cx);
     };
     let answer = match (hooks(&global, false), string(cx, name), string(cx, json)) {
         (Some((hooks, page)), Some(name), Some(json)) => (hooks.call)(page, &name, &json),
@@ -661,4 +679,95 @@ fn names(cx: &mut JSContext, args: CallArgs) -> bool {
     // SAFETY: the return value is rooted by the call.
     names.to_jsval(cx, unsafe { MutableHandleValue::from_raw(args.rval()) });
     true
+}
+
+/// Answers `[held, next]` for the calling document, in ms like `short`: `held` counts its pending
+/// animation events and its finite CSS animations and transitions of at most `short` with delay,
+/// `next` the time until the first finite one ends, or -1. Infinite or paused ones count in
+/// neither. Flushes pending style first, and has the rendering update soon for pending events.
+#[expect(unsafe_code)]
+fn animations(cx: &mut JSContext, args: CallArgs) -> bool {
+    // SAFETY: the argument and return value are rooted by the call.
+    let (short, rval) = unsafe {
+        (
+            HandleValue::from_raw(args.get(0)),
+            MutableHandleValue::from_raw(args.rval()),
+        )
+    };
+    let short = if short.is_number() {
+        short.to_number() / 1000.
+    } else {
+        0.
+    };
+    let Some(window) = calling_window() else {
+        return not_in_a_window(cx);
+    };
+    let window = &*window;
+    let document = window.Document();
+    let timeline = document.Timeline();
+    // Style changes not yet applied may start transitions or animations. They start at the
+    // timeline's time, so it is brought to the present first, as the next frame would.
+    if document.restyle_reason(cx.no_gc()).needs_restyle() {
+        update_timeline(&document);
+        window.reflow_for_non_flushing_update_the_rendering_queries(cx);
+    }
+    let now = timeline.now(window).as_seconds_f64();
+    let manager = document.animation_manager();
+    let mut held = manager.pending_event_count() as f64;
+    let mut next = f64::INFINITY;
+    let mut finite = |end: f64, length: f64| {
+        next = next.min(end - now);
+        if length <= short {
+            held += 1.;
+        }
+    };
+    for set in manager.sets().sets.read().values() {
+        for animation in &set.animations {
+            let KeyframesIterationState::Finite(current, max) = animation.iteration_state else {
+                continue;
+            };
+            if matches!(animation.state, StyloState::Pending | StyloState::Running) {
+                let end = animation.started_at + animation.duration * (max - current);
+                finite(end, animation.delay + animation.duration * max);
+            }
+        }
+        for transition in &set.transitions {
+            if matches!(transition.state, StyloState::Pending | StyloState::Running) {
+                let duration = transition.property_animation.duration;
+                finite(
+                    transition.start_time + duration,
+                    transition.delay + duration,
+                );
+            }
+        }
+    }
+    let next = if next.is_finite() {
+        (next * 1000.).max(0.)
+    } else {
+        -1.
+    };
+    render_soon_for_events(&document);
+    vec![held, next].to_jsval(cx, rval);
+    true
+}
+
+/// The calling window, which every function mini's script calls runs in.
+fn calling_window() -> Option<DomRoot<Window>> {
+    DomRoot::downcast(GlobalScope::current()?)
+}
+
+/// Brings `document`'s timeline to the present, as the next frame would, unless Servo's testing
+/// clock drives it.
+fn update_timeline(document: &Document) {
+    if !pref!(layout_animations_test_enabled) {
+        document.Timeline().update(document.window());
+    }
+}
+
+/// Has the rendering updated right after the current task, not at the next frame, when that
+/// dispatches animation events a settle waits on.
+fn render_soon_for_events(document: &Document) {
+    if document.animation_manager().pending_event_count() > 0 {
+        with_script_thread(|script_thread| script_thread.set_needs_rendering_update());
+    }
 }

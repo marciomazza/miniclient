@@ -2389,6 +2389,9 @@ impl Document {
         // This does not delay the load event anymore.
         debug!("Document {:?} got finish_load: {:?}", self.url(), load);
         self.loader.borrow_mut().finish_load(&load);
+        if !self.loader.borrow().is_blocked() {
+            crate::event_loop::mini_handlers::wake(self.window().upcast());
+        }
 
         match load {
             LoadType::Stylesheet(_) => {

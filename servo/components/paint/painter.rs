@@ -451,6 +451,17 @@ impl Painter {
         self.send_pending_paint_metrics_messages_after_composite();
     }
 
+    /// What [`Self::render`] does for a frame the embedder does not paint: the refresh driver's
+    /// observers, such as the one ticking animations, see the frame start all the same.
+    pub(crate) fn skip_render(&mut self) {
+        let refresh_driver = self.refresh_driver.clone();
+        let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
+        self.needs_repaint.set(RepaintReason::empty());
+        if !notified_refresh_driver_observers {
+            self.set_needs_repaint(RepaintReason::FrameStart);
+        }
+    }
+
     fn clear_background(&self) {
         self.assert_gl_framebuffer_complete();
 
