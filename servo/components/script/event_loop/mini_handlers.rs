@@ -86,6 +86,32 @@ pub(crate) fn handle(
                 .ok_or(ErrorStatus::NoSuchWindow);
             let _ = reply.send(url);
         },
+        MiniScriptCommand::CallWithLoadsPending { function, reply } => {
+            let answer = documents
+                .find_document(pipeline)
+                .ok_or(ErrorStatus::NoSuchWindow)
+                .and_then(|document| {
+                    let blocked = document.loader().is_blocked();
+                    let window = document.window();
+                    let mut realm = enter_auto_realm(cx, &*window);
+                    let cx = &mut realm.current_realm();
+                    rooted!(&in(cx) let mut value = UndefinedValue());
+                    window
+                        .as_global_scope()
+                        .evaluate_js_on_global(
+                            cx,
+                            format!("({function})({blocked})").into(),
+                            "",
+                            None,
+                            Some(value.handle_mut()),
+                        )
+                        .ok()
+                        .filter(|()| value.is_number())
+                        .map(|()| (blocked, value.to_number()))
+                        .ok_or(ErrorStatus::JavascriptError)
+                });
+            let _ = reply.send(answer);
+        },
         MiniScriptCommand::GetAttribute {
             element,
             name,

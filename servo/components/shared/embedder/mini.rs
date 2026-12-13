@@ -25,6 +25,14 @@ pub enum MiniScriptCommand {
     GetUrl {
         reply: GenericSender<Result<String, ErrorStatus>>,
     },
+    /// Calls `function`, the source of a JS function, with whether the document still has a
+    /// load blocker, in one task so none can add one in between. Answers that flag and the
+    /// number the call returns. An image, script, stylesheet or frame blocks until the task
+    /// handling its response has run, so the flag still holds after the document's load event.
+    CallWithLoadsPending {
+        function: String,
+        reply: GenericSender<Result<(bool, f64), ErrorStatus>>,
+    },
     /// What `getAttribute(name)` answers on `element`.
     GetAttribute {
         element: String,
