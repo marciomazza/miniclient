@@ -6,7 +6,7 @@ use crate::common;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use _miniclient::browser::{Browser, Page};
 use _miniclient::runtime::Wait;
@@ -240,4 +240,257 @@ async fn a_settle_advances_the_clock_no_further_than_its_budget() {
 
     let advanced = virtual_ - real;
     assert!((90.0..=150.0).contains(&advanced), "{advanced}");
+}
+
+// The engine reads the clock itself, so the page finds its own functions.
+#[tokio::test]
+async fn the_page_sees_native_clocks_and_timers() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+
+    let wrapped: Vec<String> = aeval_async(
+        &page,
+        r#"const native = (f) => /\[native code\]\s*\}$/.test(Function.prototype.toString.call(f));
+           const timeStamp = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+           Object.entries({
+               "Date.now": Date.now, setTimeout, setInterval, clearTimeout, clearInterval,
+               requestAnimationFrame, "performance.now": performance.now, timeStamp,
+           }).filter(([, f]) => !native(f)).map(([name]) => name)"#,
+    )
+    .await;
+
+    assert_eq!(wrapped, Vec::<String>::new());
+}
+
+// Waiting the frame's timer out in real time, the page's would fire first.
+#[tokio::test]
+async fn a_frame_timer_runs_by_the_page_clock() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<script>window.log = [];</script>
+           <iframe srcdoc="<script>setTimeout(() => parent.log.push(Date.now()), 400)</script>">
+           </iframe>"#,
+    )
+    .await;
+
+    let started = Instant::now();
+    page.eval(
+        "window.start = Date.now(); setTimeout(() => log.push('page'), 800); 0".into(),
+        Wait::Settle,
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    let log: Vec<serde_json::Value> =
+        aeval_async(&page, "log.map((at) => at.length ? at : at - start)").await;
+
+    assert_eq!(log[1], "page");
+    // The frame's timer set no step of its own: the clock went straight to the page's.
+    assert!(log[0].as_f64().unwrap() >= 800.0, "{log:?}");
+    assert!(elapsed < Duration::from_millis(350), "{elapsed:?}");
+}
+
+// A frame's timers run by the page clock but do not hold its settle.
+#[tokio::test]
+async fn a_frame_timer_does_not_hold_the_settle() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<iframe srcdoc="<script>setTimeout(() => parent.fired = true, 400)</script>"></iframe>"#,
+    )
+    .await;
+
+    let fired: bool = aeval_async(&page, "window.fired ?? false").await;
+
+    assert!(!fired);
+}
+
+#[tokio::test]
+async fn a_worker_dates_by_the_page_clock() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    settle(&page, r#"at("a", 1000);"#).await;
+
+    let skew: f64 = aeval_async(
+        &page,
+        r#"new Promise((resolve) => {
+               const source = new Blob(["postMessage(Date.now())"]);
+               const worker = new Worker(URL.createObjectURL(source));
+               worker.onmessage = (event) => resolve(Math.abs(event.data - Date.now()));
+           })"#,
+    )
+    .await;
+
+    assert!(skew < 500.0, "{skew}");
+}
+
+// Waiting a worker's timer out in real time is what keeps it from firing during the settle.
+#[tokio::test]
+async fn a_worker_timer_runs_in_real_time() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    let started = Instant::now();
+    page.eval(
+        r#"const source = new Blob(["setTimeout(() => postMessage(0), 400)"]);
+           const worker = new Worker(URL.createObjectURL(source));
+           window.message = new Promise((resolve) => worker.onmessage = resolve); 0"#
+            .into(),
+        Wait::None,
+    )
+    .await
+    .unwrap();
+
+    settle(&page, r#"at("a", 1000);"#).await;
+    let fired_in_settle: bool = aeval_async(
+        &page,
+        "Promise.race([message.then(() => true), Promise.resolve(false)])",
+    )
+    .await;
+    page.eval("message.then(() => 0)".into(), Wait::Promise)
+        .await
+        .unwrap();
+
+    assert!(!fired_in_settle);
+    assert!(started.elapsed() >= Duration::from_millis(400));
+}
+
+// A meta refresh is the engine's own timer: running the page clock ahead must not hurry it.
+#[tokio::test]
+async fn an_engine_timer_keeps_real_time() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/other", "");
+    let page = blank_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<meta http-equiv="refresh" content="2;url=/other">"#,
+    )
+    .await;
+
+    settle(
+        &page,
+        r#"at("a", 900, () => at("b", 900, () => at("c", 900)));"#,
+    )
+    .await;
+    let url: String = aeval_async(&page, "location.href").await;
+
+    assert_eq!(url, PAGE_URL);
+}
+
+// The interval is overdue again each time its callback ends, which must not read as a timer the
+// settle hurried.
+#[tokio::test]
+async fn an_interval_slower_than_its_period_does_not_hold_the_settle() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+
+    let settled = tokio::time::timeout(
+        Duration::from_secs(5),
+        settle(
+            &page,
+            r#"setInterval(() => { const t = performance.now(); while (performance.now() - t < 30); }, 10);
+               at("a", 50);"#,
+        ),
+    )
+    .await;
+
+    assert_eq!(settled.unwrap().1, ["a"]);
+}
+
+#[tokio::test]
+async fn a_page_with_an_interval_settles_without_the_virtual_clock() {
+    let mock = MockFetchBackend::new();
+    mock.html(PAGE_URL, "");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false, false);
+    let page = browser.new_page(PAGE_URL).await.unwrap();
+
+    let settled = tokio::time::timeout(
+        Duration::from_secs(5),
+        settle(&page, "setInterval(() => {}, 20);"),
+    )
+    .await;
+
+    assert!(settled.is_ok());
+}
+
+#[tokio::test]
+async fn without_the_virtual_clock_dates_and_animations_run_in_real_time() {
+    let mock = MockFetchBackend::new();
+    mock.html(
+        PAGE_URL,
+        "<style>@keyframes k { to { opacity: 0 } }</style><div></div>",
+    );
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false, false);
+    let page = browser.new_page(PAGE_URL).await.unwrap();
+
+    let started = Instant::now();
+    let (_, log) = settle(
+        &page,
+        r#"const div = document.querySelector("div");
+           div.onanimationend = () => log.push("end");
+           div.style.animation = "k 300ms";
+           at("a", 300);"#,
+    )
+    .await;
+    let date: f64 = aeval_async(&page, "Date.now()").await;
+
+    assert!(log.contains(&"end".to_owned()), "{log:?}");
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!((wall_ms() - date).abs() < 50.0, "{date}");
+}
+
+#[tokio::test]
+async fn pages_keep_clocks_of_their_own() {
+    let mock = MockFetchBackend::new();
+    let ahead = blank_page(&mock).await;
+    let other = blank_page(&mock).await;
+
+    settle(
+        &ahead,
+        r#"at("a", 900, () => at("b", 900, () => at("c", 900)));"#,
+    )
+    .await;
+    let ahead_ms: f64 = aeval_async(&ahead, "Date.now()").await;
+    let other_ms: f64 = aeval_async(&other, "Date.now()").await;
+
+    assert!(ahead_ms - wall_ms() >= 2600.0, "{ahead_ms}");
+    assert!((other_ms - wall_ms()).abs() < 100.0, "{other_ms}");
+}
+
+// Every performance entry the page stamps reads the clock `performance.now()` does, and
+// `timeOrigin` keeps its distance to `Date` in a document begun after the clock ran ahead.
+#[tokio::test]
+async fn performance_entries_follow_the_page_clock() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/next", "");
+    let page = blank_page(&mock).await;
+    let origin = "performance.timeOrigin + performance.now() - Date.now()";
+    let before: f64 = aeval_async(&page, origin).await;
+    settle(&page, r#"at("a", 1000);"#).await;
+    page.goto("http://localhost/next").await.unwrap();
+    settle(&page, r#"at("b", 1000);"#).await;
+
+    let skews: Vec<f64> = aeval_async(
+        &page,
+        r#"const now = performance.now();
+           [performance.mark("m").startTime - now, performance.measure("x").duration - now,
+            performance.timeOrigin + performance.now() - Date.now()]"#,
+    )
+    .await;
+    let skews = [skews[0], skews[1], skews[2] - before];
+
+    assert!(skews.iter().all(|skew| skew.abs() < 50.0), "{skews:?}");
+}
+
+fn wall_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        * 1000.0
 }

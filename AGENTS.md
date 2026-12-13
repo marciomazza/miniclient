@@ -44,10 +44,12 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   `Browser` is alone in its context. A context stays open until closed, or until its `Context`
   and its pages are gone.
 - `src/mini.js` is injected into every page as a user script, with what `eval()` runs through
-  and the fetch, XHR and timer wrappers settle counts. It reaches the engine through
-  `MINI_HOOKS` and `MINI_CLOCK` (`servo/components/shared/embedder/mini.rs`), called on the
-  page's script thread: the wake of a wait on the page, the Rust functions registered on it,
-  the page's virtual clock and the CSS animations a settle waits for.
+  and the fetch and XHR wrappers settle counts. It reaches the engine through natives Servo
+  defines for it (`servo/components/script/event_loop/mini_handlers.rs`), which read the page's
+  timers and CSS animations and advance its virtual clock. The wake of a wait on the page, the
+  Rust functions registered on it and the clock itself are mini's, reached through `MINI_HOOKS`
+  and `MINI_CLOCK` (`servo/components/shared/embedder/mini.rs`) on the script thread of the
+  page or of one of its workers.
 - **Network**: each `WebView`'s `Delegate` (`src/runtime.rs`) answers every load, in order: the
   blank boot page, the `mounts`, then the fetch backend at Servo's
   HTTP layer, so Servo still applies redirects, CORS, cookies and Referer. Servo never opens a

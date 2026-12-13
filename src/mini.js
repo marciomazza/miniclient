@@ -9,14 +9,14 @@
     const indirectEval = eval;
 
     // What a settle waits for: requests in flight, including the body read (htmx swaps after
-    // `await response.text()`), and short timers (htmx `delay:`, debounces). Longer timers and
-    // intervals are background work a test should not wait for.
+    // `await response.text()`), and short timeouts (htmx `delay:`, debounces), which the engine
+    // counts. Longer timers and intervals are background work a test should not wait for.
     const setTimeout_ = globalThis.setTimeout;
-    const clearTimeout_ = globalThis.clearTimeout;
-    const timers = new Set();
     let requests = 0;
-    // Wakes the engine's waits on the page. Only an answer of "not yet" (`notYet`) arms it, so a
-    // page nobody waits on sends none.
+    // The timers a settle's step made due, which hold it until they have run.
+    let hurried = 0;
+    // Wakes the engine's waits on the page. Only an answer of "not yet" (`notYet`) arms it; the
+    // engine wakes them itself as a timer runs or is cleared and as the last load ends.
     let waiting = false;
     const signal = native.notify;
     const notYet = (answer) => {
@@ -28,15 +28,14 @@
         waiting = false;
         signal();
     };
-    // Short timers left do not hold the wake back: a settle may fast-forward them.
+    // Short timers left do not hold the wake back: a settle may fast-forward them. The engine
+    // wakes the wait itself after each timer task.
     const wakeIfIdle = () => {
         if (!requests && !hurried) wake();
     };
-    // A subresource holds a settle's clock until the task firing its load or error event, on the
-    // document since an element's `load` never reaches the window, or until the engine wakes it at
-    // the end of the document's last such load, as for a CSS image, which fires none.
-    // shortcut: a media element fires none of these, and an element outside the document fires
-    // them off it, so those wait for the settle's recheck; hook them if needed.
+    // A subresource holds a settle's clock until its load or error event reaches the document, or
+    // the engine wakes the wait as the document's last load ends (a CSS image fires no event).
+    // shortcut: media and off-document elements wait for the settle's recheck; hook them if needed.
     for (const type of ["load", "error"]) document.addEventListener(type, wakeIfIdle, true);
     // Finite CSS animations and transitions of up to 1 s hold a settle as short timers do, and
     // their events hold its clock until dispatched, so they come before later timers.
@@ -76,87 +75,13 @@
         }
     };
 
-    // Settles run the page's engine-kept clock ahead, in whole ms, and every page clock reads it,
-    // so no timer sees less time gone by than its delay.
-    const virtualNow = performance.now.bind(performance);
-
-    // Every pending timeout and interval by the id the page holds, each run by one-shot engine
-    // timers so a settle can fire it ahead of time.
-    const scheduled = new Map();
-    let hurried = 0;
-    let lastOrder = 0;
-    let nesting = 0;
-    const unhurry = (timer) => {
-        if (timer.hurried) hurried--;
-        timer.hurried = false;
-    };
-    const forget = (id) => {
-        const timer = scheduled.get(id);
-        scheduled.delete(id);
-        timers.delete(id);
-        if (timer) unhurry(timer);
-        return timer;
-    };
-    // `ms` is already a WebIDL long; the 4 ms clamp of nested timers is HTML's.
-    const arm = (timer, ms) => {
-        ms = Math.max(0, ms);
-        if (nesting > 5 && ms < 4) ms = 4;
-        timer.nesting = nesting + 1;
-        timer.due = virtualNow() + ms;
-        timer.order = ++lastOrder;
-        return (timer.engine = setTimeout_.call(globalThis, timer.fire, ms));
-    };
-    const schedule = (fn, ms, args, repeat) => {
-        const run =
-            typeof fn === "function"
-                ? () => fn.apply(globalThis, args)
-                : () => indirectEval(String(fn));
-        const timer = { hurried: false };
-        timer.fire = () => {
-            unhurry(timer);
-            if (!repeat) forget(id);
-            nesting = timer.nesting;
-            try {
-                run();
-            } finally {
-                if (repeat && scheduled.has(id)) arm(timer, ms);
-                nesting = 0;
-                wakeIfIdle();
-            }
-        };
-        const id = arm(timer, ms);
-        scheduled.set(id, timer);
-        if (!repeat && ms <= 1000) timers.add(id);
-        return id;
-    };
-    globalThis.setTimeout = function (fn, ms, ...args) {
-        return schedule(fn, ms | 0, args, false);
-    };
-    globalThis.setInterval = function (fn, ms, ...args) {
-        return schedule(fn, ms | 0, args, true);
-    };
-    // Timeouts and intervals share one id pool, so either function clears either kind.
-    globalThis.clearTimeout = globalThis.clearInterval = function (id) {
-        id |= 0;
-        clearTimeout_.call(globalThis, forget(id)?.engine ?? id);
-        wakeIfIdle();
-    };
-    // Fires the timer due first, long ones and intervals included, the first armed on a tie, or
-    // runs the clock to the end of a finite CSS animation due before it, for the next frame to
-    // end. Answers false once the step would overrun the settle's `budget` (ms).
+    // Runs the page's engine-kept clock ahead in whole ms, to the first timer or to the end of a
+    // finite CSS animation due before it, so no timer sees less time gone by than its delay.
+    // Answers false once the step would overrun the settle's `budget` (ms).
     let advanced = 0;
-    const fastForward = (budget, animationEnd) => {
-        let next;
-        for (const timer of scheduled.values())
-            if (
-                !next ||
-                timer.due < next.due ||
-                (timer.due === next.due && timer.order < next.order)
-            )
-                next = timer;
-        const now = virtualNow();
-        const animationFirst = animationEnd >= 0 && (!next || now + animationEnd < next.due);
-        const step = Math.max(0, Math.ceil(animationFirst ? animationEnd : next.due - now));
+    const fastForward = (budget, animationEnd, timerDue) => {
+        const animationFirst = animationEnd >= 0 && (timerDue < 0 || animationEnd < timerDue);
+        const step = Math.max(0, Math.ceil(animationFirst ? animationEnd : timerDue));
         if (advanced + step > budget) {
             advanced = budget;
             return false;
@@ -164,11 +89,7 @@
         advanced += step;
         // Events of an animation ending within the timer's ms wait for the timer to run first.
         native.advanceClock(step, animationFirst);
-        if (animationFirst) return true;
-        clearTimeout_.call(globalThis, next.engine);
-        next.engine = setTimeout_.call(globalThis, next.fire, 0);
-        next.hurried = true;
-        hurried++;
+        hurried = native.timers(1000)[2];
         return true;
     };
 
@@ -351,7 +272,11 @@
             advanced = 0;
         }
         const [held, animationEnd, events] = native.animations(1000);
-        const count = timers.size + requests + hurried + held + events;
+        // The probe is a short timeout of its own, due at once until it runs.
+        const probing = probe && !probe.done ? 1 : 0;
+        let timeouts, timerDue;
+        [timeouts, timerDue, hurried] = native.timers(1000);
+        const count = Math.max(0, timeouts - probing) + requests + hurried + held + events;
         const advance = advanced < budget && document.readyState === "complete";
         if (requests || hurried || events || (count && !advance)) {
             probe = null;
@@ -360,7 +285,7 @@
         if (probe?.done) {
             probe = null;
             if (!count) return 0;
-            fastForward(budget, animationEnd);
+            fastForward(budget, animationEnd, timerDue);
             return notYet(count);
         }
         if (!probe) {

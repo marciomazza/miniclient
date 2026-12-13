@@ -36,8 +36,8 @@ on exit.
 - `preboot` — `True` by default: the `Browser` keeps a blank `WebView` booted for the next
   `new_page()` or the first page of the next `new_context()`. `False` boots each page's `WebView`
   when it opens, which is slower but saves the memory of that spare `WebView`.
-- `virtual_clock` — `True` by default: when a page has nothing left to settle but short timers, its
-  clock jumps ahead to them instead of the test waiting them out (see
+- `virtual_clock` — `True` by default: when a page has nothing left to settle but short timers
+  and short CSS animations, its clock jumps ahead to them instead of the test waiting them out (see
   [the virtual clock](#the-virtual-clock)). `False` waits for them in real time.
 
 The `Browser` boots the next page in the background, so opening a page per test is nearly free.
@@ -278,22 +278,28 @@ timer or the animation end due first and fires it at once, then settles again, a
 `clock.fast_forward()` does. The page sees the events it would see in a browser, in the same
 order:
 
-- timers fire by due time, the first scheduled first on a tie, one task at a time; those they
-  schedule take their turn, and a longer timer or an interval due earlier fires first;
+- timers fire by due time, the first scheduled first on a tie, and those due within the same
+  millisecond in one task, as the engine runs timers due together; those they schedule take
+  their turn, and a longer timer or an interval due earlier fires first;
 - an animation's end event comes at the frame after the clock reaches its end, so a timer due at
   the same time fires first, as in a browser. A transition starts at the frame after the style
   change, so a `setTimeout` as long as it fires within a frame of its end, with the end event
   right after;
 - `Date`, `Date.now()`, `performance.now()`, `requestAnimationFrame` times, event `timeStamp`s,
   `document.timeline` and CSS animations read the advanced clock, so a timer never finds less
-  time gone by than its delay;
+  time gone by than its delay. The engine reads it itself, so the page sees its native functions,
+  and so do the frames on the page's script thread, which Servo shares among same-site documents.
+  A worker's `Date` follows it too, while its `performance.now()` and timers keep real time, as
+  do the engine's own timers: an XHR or `AbortSignal.timeout()` timeout, a meta refresh;
 - the clock never moves while a request or a load is pending, including an image or script the
   page added after its load: I/O stays in real time, and so do the keys of one `type()`, which no
   settle comes between.
 
 One settle advances the clock by at most 30 s, the time it waits before failing, so a timer that
-keeps rescheduling itself is waited out in real time from there on, as without the virtual clock.
-Intervals and infinite animations alone never make a settle wait, nor advance the clock.
+keeps rescheduling itself, or an animation restarted at each end, is waited out in real time from
+there on, as without the virtual clock.
+Intervals and infinite animations alone never make a settle wait, nor advance the clock, and
+neither do a frame's timers, which fire on the way when the page's clock passes them.
 
 The clock belongs to the page, not to its document: after a navigation `Date` goes on from where
 it was, while `performance.now()` and `document.timeline` start again from zero. A page in a

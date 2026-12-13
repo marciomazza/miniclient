@@ -656,8 +656,8 @@ mod tests {
     ];
     /// The eval of a script that returns no promise.
     const RUN: [&str; 1] = ["globalThis.__mini ? __mini.run("];
-    /// The settle probe. Wrappers injected into the page count its requests and timers, which
-    /// Servo's fetch, XHR and timer code would have to be patched to count in Rust.
+    /// The settle probe. Wrappers injected into the page count its requests, which Servo's
+    /// fetch and XHR code would have to be patched to count in Rust.
     const PROBE: &str = "(blocked) => globalThis.__mini ? __mini.busy(";
     /// The binding of a registered Rust function at registration, which goes through the eval.
     const BIND_NOW: &str = r#"globalThis.__mini ? __mini.run("__mini.bindRust("#;
