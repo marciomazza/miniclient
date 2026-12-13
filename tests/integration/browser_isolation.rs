@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use _miniclient::browser::{Browser, Context, Page};
-use _miniclient::runtime::{CONTEXT_CLOSED, EvalError};
+use _miniclient::runtime::{CONTEXT_CLOSED, EvalError, Wait};
 use common::fetch_mock::MockFetchBackend;
 use common::{aeval_async, arun_async};
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -247,6 +247,31 @@ async fn closing_a_context_closes_its_pages_and_drops_what_it_stored() {
         assert_eq!(refusal(&open).await, CONTEXT_CLOSED);
         assert_eq!(refusal(&unused).await, CONTEXT_CLOSED);
     }
+}
+
+/// Closing a page or its context ends an eval waiting on it at once, not at its timeout.
+#[tokio::test]
+async fn closing_a_page_or_its_context_ends_its_waits() {
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), false, true);
+    let context = browser.new_context().await.unwrap();
+    let alone = browser.new_page(URL).await.unwrap();
+    let in_context = context.new_page(URL).await.unwrap();
+    let never = || "new Promise(() => {})".to_string();
+    let started = Instant::now();
+    let (outcome, ()) = tokio::join!(alone.eval(never(), Wait::Promise), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        alone.close();
+    });
+    assert!(matches!(outcome, Err(EvalError::Other(_))), "{outcome:?}");
+    let (outcome, ()) = tokio::join!(in_context.eval(never(), Wait::Promise), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        context.close();
+    });
+    assert!(
+        matches!(&outcome, Err(EvalError::Other(message)) if message == CONTEXT_CLOSED),
+        "{outcome:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 /// An iframe of another site runs in a script thread of its own, on the data threads of its

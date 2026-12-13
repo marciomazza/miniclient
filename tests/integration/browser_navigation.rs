@@ -886,6 +886,230 @@ async fn settle(page: &_miniclient::browser::Page, src: &str) {
         .expect("script must not error");
 }
 
+/// The fastest of twenty runs of `action`: a loaded machine only adds time.
+async fn fastest(mut action: impl AsyncFnMut()) -> std::time::Duration {
+    let mut fastest = std::time::Duration::MAX;
+    for _ in 0..20 {
+        let started = std::time::Instant::now();
+        action().await;
+        fastest = fastest.min(started.elapsed());
+    }
+    fastest
+}
+
+/// Fails unless `action`, an eval that waits on the page, costs no more than three plain evals:
+/// a wait asking again on a timer adds a millisecond or more, a lost wake tens of them.
+async fn assert_wakes(page: &_miniclient::browser::Page, mut action: impl AsyncFnMut()) {
+    let waited = fastest(&mut action).await;
+    let plain = fastest(async || {
+        page.eval("0".into(), Wait::None).await.unwrap();
+    })
+    .await;
+    assert!(
+        waited < 3 * plain + std::time::Duration::from_millis(1),
+        "{waited:?} against {plain:?} per eval"
+    );
+}
+
+/// One settle on an idle page is three evals and the zero timer the probe arms.
+#[tokio::test]
+async fn a_settle_on_an_idle_page_waits_on_no_timer() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    assert_wakes(&page, async || settle(&page, "0").await).await;
+}
+
+/// Servo puts the label of an open group before each console message, the wake's included.
+#[tokio::test]
+async fn a_settle_wakes_inside_an_open_console_group() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    arun_async(&page, "console.group('x')").await;
+    assert_wakes(&page, async || settle(&page, "0").await).await;
+}
+
+#[tokio::test]
+async fn an_eval_wakes_when_its_promise_settles() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    let timer_js = "new Promise((resolve) => setTimeout(() => resolve(1), 0))";
+    assert_wakes(&page, async || {
+        let one: i64 = aeval_async(&page, timer_js).await;
+        assert_eq!(one, 1);
+    })
+    .await;
+}
+
+/// An eval on a document that has not run mini's script waits for it, which an XHTML document
+/// without a `<head>` puts off until its own script adds one. That lands mid-way between two of
+/// the wait's rechecks, so a lost wake would cost tens of milliseconds.
+#[tokio::test]
+async fn an_eval_wakes_when_the_document_runs_mini() {
+    let mock = MockFetchBackend::new();
+    let xhtml = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><script>
+        setTimeout(() => {
+            globalThis.added = performance.now();
+            const head = document.createElementNS("http://www.w3.org/1999/xhtml", "head");
+            document.documentElement.prepend(head);
+        }, 125);
+    </script></body></html>"#;
+    let xhtml_type = [("content-type", "application/xhtml+xml")];
+    mock.reply("http://localhost/late", 200, &xhtml_type, xhtml.as_bytes());
+    let page = blank_page(&mock).await;
+    let mut fastest = f64::MAX;
+    for _ in 0..3 {
+        settle(&page, "location.href = '/late'").await;
+        let waited: f64 = aeval_async(&page, "performance.now() - added").await;
+        fastest = fastest.min(waited);
+    }
+    assert!(fastest < 15.0, "{fastest} ms");
+}
+
+/// The page's fetches and timers end by waking the engine, which must not break them.
+#[tokio::test]
+async fn a_page_without_console_still_wakes_the_engine() {
+    let mock = MockFetchBackend::new();
+    mock.text("http://localhost/data", "body");
+    let page = blank_page(&mock).await;
+    arun_async(
+        &page,
+        "globalThis.errors = 0;
+         addEventListener('error', () => errors++);
+         delete globalThis.console",
+    )
+    .await;
+    let fetched_js = "new Promise((resolve) => setTimeout(resolve, 0))
+        .then(() => fetch('/data'))
+        .then((response) => response.text())";
+    let body: String = aeval_async(&page, fetched_js).await;
+    assert_eq!(body, "body");
+    assert_wakes(&page, async || {
+        settle(&page, "setTimeout(() => {}, 0)").await
+    })
+    .await;
+    let errors: i64 = aeval_async(&page, "errors").await;
+    assert_eq!(errors, 0);
+}
+
+/// Fails unless `action`, a settle that fast-forwards timers, wakes as each step ends: on its
+/// recheck alone, it would take 50 ms or more.
+async fn assert_fast_forward_wakes(action: impl AsyncFnMut()) {
+    let waited = fastest(action).await;
+    assert!(waited < std::time::Duration::from_millis(20), "{waited:?}");
+}
+
+#[tokio::test]
+async fn a_settle_wakes_as_a_debounce_it_fast_forwards_fires() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<input id="q">
+           <script>
+               window.fired = 0;
+               let debounce;
+               q.addEventListener("input", () => {
+                   clearTimeout(debounce);
+                   debounce = setTimeout(() => fired++, 200);
+               });
+           </script>"#,
+    )
+    .await;
+    let q = page.find("#q", None).await.unwrap().unwrap();
+    assert_fast_forward_wakes(async || q.fill("x").await.unwrap()).await;
+    let fired: i64 = aeval_async(&page, "fired").await;
+    assert_eq!(fired, 20);
+}
+
+/// The settle fires an interval due before its timeout first.
+#[tokio::test]
+async fn a_settle_wakes_as_an_interval_it_fast_forwards_fires() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    assert_fast_forward_wakes(async || {
+        settle(
+            &page,
+            "const tick = setInterval(() => {}, 50);
+             setTimeout(() => clearInterval(tick), 200)",
+        )
+        .await
+    })
+    .await;
+}
+
+/// A settle holds the clock while the backend has a request to answer, and asks again as soon
+/// as it has none left. The answer lands mid-way between two of the wait's rechecks, so a lost
+/// wake would cost tens of milliseconds.
+#[tokio::test]
+async fn a_settle_wakes_as_the_backend_answers_its_last_request() {
+    let mock = MockFetchBackend::new();
+    let delay = std::time::Duration::from_millis(125);
+    for n in 0..20 {
+        let url = format!("http://localhost/slow{n}.png");
+        mock.text(&url, "").delay(&url, delay);
+    }
+    let page = blank_page(&mock).await;
+    let mut n = 0;
+    let waited = fastest(async || {
+        settle(
+            &page,
+            &format!(
+                "const img = document.createElement('img');
+                 img.src = '/slow{n}.png';
+                 document.body.append(img);
+                 setTimeout(() => {{}}, 300)"
+            ),
+        )
+        .await;
+        n += 1;
+    })
+    .await;
+    assert!(
+        waited < delay + std::time::Duration::from_millis(20),
+        "{waited:?}"
+    );
+}
+
+/// An image that loads holds the clock until its `load` event, which never reaches the window,
+/// and the settle wakes as it fires: on its recheck alone, it would take 50 ms more.
+#[tokio::test]
+async fn a_settle_wakes_as_an_image_it_waits_on_loads() {
+    const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\
+        \x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let mock = MockFetchBackend::new();
+    let delay = std::time::Duration::from_millis(125);
+    for n in 0..20 {
+        let url = format!("http://localhost/slow{n}.gif");
+        mock.reply(&url, 200, &[("content-type", "image/gif")], GIF)
+            .delay(&url, delay);
+    }
+    let page = blank_page(&mock).await;
+    arun_async(&page, "globalThis.loaded = 0").await;
+    let mut n = 0;
+    let waited = fastest(async || {
+        settle(
+            &page,
+            &format!(
+                "const img = document.createElement('img');
+                 img.onload = () => loaded++;
+                 img.src = '/slow{n}.gif';
+                 document.body.append(img);
+                 setTimeout(() => {{}}, 300)"
+            ),
+        )
+        .await;
+        n += 1;
+    })
+    .await;
+    let loaded: i64 = aeval_async(&page, "loaded").await;
+    assert_eq!(loaded, 20);
+    assert!(
+        waited < delay + std::time::Duration::from_millis(20),
+        "{waited:?}"
+    );
+}
+
 /// A navigation a script starts lands whether it runs at the top of an eval or after an await.
 #[tokio::test]
 async fn a_script_assigning_location_navigates_the_page() {

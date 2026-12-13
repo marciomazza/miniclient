@@ -11,9 +11,42 @@
     const clearTimeout_ = globalThis.clearTimeout;
     const timers = new Set();
     let requests = 0;
+    // The engine's waits on the page wake on this console message, which runtime.rs matches.
+    // Only an answer of "not yet" (`notYet`) arms it, so a page nobody waits on sends none.
+    // Bound now, so a page that deletes or replaces `console` cannot break the wake.
+    const debug = console.debug.bind(console);
+    let waiting = false;
+    const signal = () => {
+        // It runs within the page's fetch and timer callbacks, which must never see it throw.
+        try {
+            debug("__mini:progress");
+        } catch {}
+    };
+    const notYet = (answer) => {
+        waiting = true;
+        return answer;
+    };
+    const wake = () => {
+        if (!waiting) return;
+        waiting = false;
+        signal();
+    };
+    // Short timers left do not hold the wake back: a settle may fast-forward them.
+    const wakeIfIdle = () => {
+        if (!requests && !hurried) wake();
+    };
+    // A subresource holds a settle's clock until the task firing its load or error event. On the
+    // document, since an element's `load` never reaches the window.
+    // shortcut: a CSS image fires no event, a media element none of these, and an element outside
+    // the document fires them off it, so those wait for the settle's recheck; hook them if needed.
+    for (const type of ["load", "error"]) document.addEventListener(type, wakeIfIdle, true);
+    const done = () => {
+        requests--;
+        wakeIfIdle();
+    };
     const track = (promise) => {
         requests++;
-        return promise.finally(() => requests--);
+        return promise.finally(done);
     };
     const fetch_ = globalThis.fetch;
     globalThis.fetch = function (...args) {
@@ -29,7 +62,7 @@
     const send = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function (...args) {
         requests++;
-        this.addEventListener("loadend", () => requests--, { once: true });
+        this.addEventListener("loadend", done, { once: true });
         try {
             return send.apply(this, args);
         } catch (err) {
@@ -112,6 +145,7 @@
             } finally {
                 if (repeat && scheduled.has(id)) arm(timer, ms);
                 nesting = 0;
+                wakeIfIdle();
             }
         };
         const id = arm(timer, ms);
@@ -129,6 +163,7 @@
     globalThis.clearTimeout = globalThis.clearInterval = function (id) {
         id |= 0;
         clearTimeout_.call(globalThis, forget(id)?.engine ?? id);
+        wakeIfIdle();
     };
     // Fires the timer due first, long ones and intervals included so none fires out of order;
     // the first armed wins a tie, as in the engine. One at a time, so what it queues comes
@@ -299,18 +334,20 @@
         if (awaitPromise && value !== null && typeof value?.then === "function") {
             const id = ++seq;
             pending.set(id, null);
-            Promise.resolve(value).then(
-                (v) => pending.set(id, finish(v)),
-                (e) => pending.set(id, { error: describe(e) }),
-            );
-            return JSON.stringify({ pending: id });
+            Promise.resolve(value)
+                .then(
+                    (v) => pending.set(id, finish(v)),
+                    (e) => pending.set(id, { error: describe(e) }),
+                )
+                .then(wake);
+            return notYet(JSON.stringify({ pending: id }));
         }
         return JSON.stringify(finish(value));
     };
     const take = (id) => {
         if (!pending.has(id)) return JSON.stringify({ gone: true });
         const result = pending.get(id);
-        if (result === null) return JSON.stringify({ wait: true });
+        if (result === null) return notYet(JSON.stringify({ wait: true }));
         pending.delete(id);
         return JSON.stringify(result);
     };
@@ -341,19 +378,30 @@
         const advance = advanced < budget && document.readyState === "complete";
         if (requests || hurried || (count && !advance)) {
             probe = null;
-            return count;
+            return notYet(count);
         }
         if (probe?.done) {
             probe = null;
-            if (count) fastForward(budget);
-            return count;
+            if (!count) return 0;
+            fastForward(budget);
+            return notYet(count);
         }
         if (!probe) {
             const armed = (probe = { done: false });
-            setTimeout_.call(globalThis, () => (armed.done = true), 0);
+            setTimeout_.call(
+                globalThis,
+                () => {
+                    armed.done = true;
+                    wake();
+                },
+                0,
+            );
         }
-        return 1;
+        return notYet(1);
     };
+
+    // An eval that found no `__mini` yet waits for this.
+    signal();
 
     Object.defineProperty(globalThis, "__mini", {
         value: Object.freeze({

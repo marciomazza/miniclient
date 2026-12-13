@@ -77,11 +77,18 @@ pub fn blank_url() -> Url {
 
 const BLANK_HTML: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
 const MINI_JS: &str = include_str!("mini.js");
+/// What `mini.js` logs with `console.debug` to wake the engine's waits on the page; the two
+/// spellings must match.
+const PROGRESS_MESSAGE: &str = "__mini:progress";
 const RUST_CALL_PATH: &str = "/__mini_rust/";
 /// A page that never settles fails the eval instead of hanging the test suite.
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a settle holds the page's clock, with work left, before it logs why.
 const HOLD_NOTICE: Duration = Duration::from_secs(1);
+/// How long a wait goes without a wake before it asks again anyway: a wake lost on some path
+/// costs this, not `TIMEOUT`. An ask is well under a millisecond, so a page busy for long is
+/// asked a few dozen times a second, while a lost wake still shows up in a timing test.
+const RECHECK: Duration = Duration::from_millis(50);
 
 pub type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
 type ViewId = u64;
@@ -314,7 +321,8 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
                 },
                 Some(_) = tasks.join_next() => {}
                 () = notify.notified() => {}
-                // Polled evals and settles make progress on their own timers.
+                // Delivers what Servo queued without calling the waker, if anything does: an
+                // eval's answer only arrives while this loop spins, so no wait would end.
                 () = tokio::time::sleep(Duration::from_millis(5)) => {}
             }
             tokio::task::yield_now().await;
@@ -443,23 +451,6 @@ fn view(id: ViewId) -> Result<Rc<View>, EvalError> {
     })
 }
 
-/// Polls `ready` every millisecond until it answers, failing with `what` after `TIMEOUT`.
-async fn poll_until<T>(
-    what: &str,
-    mut ready: impl AsyncFnMut() -> Result<Option<T>, EvalError>,
-) -> Result<T, EvalError> {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        if let Some(value) = ready().await? {
-            return Ok(value);
-        }
-        if Instant::now() > deadline {
-            return Err(EvalError::Other(what.into()));
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-}
-
 pub(crate) fn closed() -> EvalError {
     EvalError::Other(
         START_ERROR
@@ -581,7 +572,7 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.eval(source, wait)).await
+                view.unless_gone(view.eval(source, wait)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -594,7 +585,7 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.navigate(&url, replace)).await
+                view.unless_gone(view.navigate(&url, replace)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -602,7 +593,7 @@ async fn handle(command: Command) {
         Command::Url { view: id, reply } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.url()).await
+                view.unless_gone(view.url()).await
             }
             .await;
             reply.send(outcome).ok();
@@ -616,7 +607,7 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.find(root, selector, text)).await
+                view.unless_gone(view.find(root, selector, text)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -629,7 +620,7 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.property(element, name)).await
+                view.unless_gone(view.property(element, name)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -642,7 +633,7 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.attribute(element, name)).await
+                view.unless_gone(view.attribute(element, name)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -655,7 +646,7 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.unless_crashed(view.act(element, action)).await
+                view.unless_gone(view.act(element, action)).await
             }
             .await;
             reply.send(outcome).ok();
@@ -672,7 +663,7 @@ async fn handle(command: Command) {
                     .rust_functions
                     .borrow_mut()
                     .insert(name.clone(), callable);
-                view.unless_crashed(view.eval(bind_rust_js(&name), Wait::None))
+                view.unless_gone(view.eval(bind_rust_js(&name), Wait::None))
                     .await
             }
             .await;
@@ -776,6 +767,7 @@ async fn open_view(
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
         inputs_handled: RefCell::default(),
+        progress: watch::Sender::new(()),
         closed: watch::Sender::new(false),
         crashed: watch::Sender::new(None),
     });
@@ -792,7 +784,10 @@ async fn open_view(
     if window.is_some() {
         webview.show();
     }
+    let id = engine.next_view.get();
+    engine.next_view.set(id + 1);
     let view = Rc::new(View {
+        id,
         webview,
         delegate,
         window,
@@ -800,10 +795,8 @@ async fn open_view(
         data_threads,
         virtual_clock,
     });
-    let id = engine.next_view.get();
-    engine.next_view.set(id + 1);
     engine.views.borrow_mut().insert(id, view.clone());
-    if let Err(e) = view.unless_crashed(view.finish_navigation()).await {
+    if let Err(e) = view.unless_gone(view.finish_navigation()).await {
         remove_view(id);
         return Err(e);
     }
@@ -811,6 +804,7 @@ async fn open_view(
 }
 
 struct View {
+    id: ViewId,
     webview: WebView,
     delegate: Rc<Delegate>,
     /// Kept by the view, not its delegate, which Servo may hold on to after the page closes.
@@ -830,19 +824,51 @@ enum Answer {
 }
 
 impl View {
-    /// Runs `work` unless the page crashes first; a crashed page fails everything at once.
-    async fn unless_crashed<T>(
+    /// Asks `ready` again each time the page makes progress, and at least every `RECHECK`,
+    /// until it answers, failing with `what` after `TIMEOUT`.
+    async fn wait_until<T>(
+        &self,
+        what: &str,
+        mut ready: impl AsyncFnMut() -> Result<Option<T>, EvalError>,
+    ) -> Result<T, EvalError> {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        let mut progressed = self.delegate.progress.subscribe();
+        loop {
+            // Before asking, so progress made while `ready` awaits is not missed.
+            progressed.mark_unchanged();
+            if let Some(value) = ready().await? {
+                return Ok(value);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(EvalError::Other(what.into()));
+            }
+            let recheck = (now + RECHECK).min(deadline);
+            // The delegate keeps the sender while `self` lives; were it gone, `changed` would
+            // answer at once, and the loop would spin.
+            if let Ok(Err(_)) = tokio::time::timeout_at(recheck, progressed.changed()).await {
+                tokio::time::sleep_until(recheck).await;
+            }
+        }
+    }
+
+    /// Runs `work` unless the page crashes or closes first, which fails everything at once.
+    async fn unless_gone<T>(
         &self,
         work: impl Future<Output = Result<T, EvalError>>,
     ) -> Result<T, EvalError> {
         let mut crashed = self.delegate.crashed.subscribe();
+        let mut gone = self.delegate.closed.subscribe();
         tokio::select! {
             biased;
-            // The sender lives in the delegate, which outlives this view.
+            // The senders live in the delegate, which outlives this view.
             _ = crashed.wait_for(Option::is_some) => {
                 let reason = self.delegate.crashed.borrow().clone().unwrap_or_default();
                 Err(EvalError::Other(format!("the page crashed: {reason}")))
             }
+            // This command holds the page's `WebView`, which keeps it open in Servo, so a wait
+            // on it would otherwise run to its timeout.
+            _ = gone.wait_for(|gone| *gone) => Err(view(self.id).err().unwrap_or_else(closed)),
             outcome = work => outcome,
         }
     }
@@ -853,7 +879,7 @@ impl View {
     }
 
     async fn settle_loads(&self) -> Result<(), EvalError> {
-        poll_until("the page did not finish loading", async || {
+        self.wait_until("the page did not finish loading", async || {
             Ok((!self.loading()).then_some(()))
         })
         .await
@@ -884,15 +910,16 @@ impl View {
         // A new document takes evals before its `<head>` is parsed, which is when Servo runs
         // the user script that defines `__mini`.
         let guarded = format!("globalThis.__mini ? {script} : null");
-        let text = poll_until(
-            "the document never ran mini's user script",
-            async || match self.evaluate(&guarded).await? {
-                JSValue::String(text) => Ok(Some(text)),
-                JSValue::Null => Ok(None),
-                _ => Err(EvalError::Other(format!("unexpected answer to {script}"))),
-            },
-        )
-        .await?;
+        let text = self
+            .wait_until(
+                "the document never ran mini's user script",
+                async || match self.evaluate(&guarded).await? {
+                    JSValue::String(text) => Ok(Some(text)),
+                    JSValue::Null => Ok(None),
+                    _ => Err(EvalError::Other(format!("unexpected answer to {script}"))),
+                },
+            )
+            .await?;
         let answer: serde_json::Value =
             serde_json::from_str(&text).map_err(|e| EvalError::Other(e.to_string()))?;
         Ok(
@@ -925,26 +952,25 @@ impl View {
     async fn eval(&self, source: String, wait: Wait) -> EvalOutcome {
         let script = format!("__mini.run({}, {})", json(&source), wait != Wait::None);
         let mut pending = None;
-        // shortcut: polls the parked promise every millisecond; a callback from page JS would
-        // answer sooner, if eval latency ever matters.
-        let outcome = poll_until("the eval's promise never settled", async || {
-            let call = match pending {
-                None => script.clone(),
-                Some(id) => format!("__mini.take({id})"),
-            };
-            Ok(match self.evaluate_answer(&call).await? {
-                Answer::Done(outcome) => Some(outcome),
-                Answer::Pending(id) => {
-                    pending = Some(id);
-                    None
-                }
-                Answer::Wait => {
-                    assert!(pending.is_some(), "only `take` answers Wait");
-                    None
-                }
+        let outcome = self
+            .wait_until("the eval's promise never settled", async || {
+                let call = match pending {
+                    None => script.clone(),
+                    Some(id) => format!("__mini.take({id})"),
+                };
+                Ok(match self.evaluate_answer(&call).await? {
+                    Answer::Done(outcome) => Some(outcome),
+                    Answer::Pending(id) => {
+                        pending = Some(id);
+                        None
+                    }
+                    Answer::Wait => {
+                        assert!(pending.is_some(), "only `take` answers Wait");
+                        None
+                    }
+                })
             })
-        })
-        .await?;
+            .await?;
         if wait == Wait::Settle {
             self.settle().await?;
         }
@@ -966,7 +992,7 @@ impl View {
         // When the clock first stood still with work left, and whether that has been logged.
         let mut held_since = None;
         let mut logged = false;
-        poll_until("requests or timers kept the page busy", async || {
+        self.wait_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
             // A subresource the page added after its load may still be on its way, or answered
             // but not yet handled by the page, as an image whose `onerror` has yet to run. The
@@ -1052,6 +1078,7 @@ impl View {
                 return Err(closed());
             }
             // The engine may not have heard yet of the navigation that took the document away.
+            // Only a command Servo dropped gets here, so no answer the page gives waits on this.
             tokio::time::sleep(Duration::from_millis(1)).await;
             if !(loading || self.loading())
                 || tokio::time::timeout_at(deadline, self.settle_loads())
@@ -1355,11 +1382,12 @@ impl View {
                 )
             })
             .collect();
-        let outcome = poll_until("the page never handled the input", async || {
-            let handled = self.delegate.inputs_handled.borrow();
-            Ok(ids.iter().all(|id| handled.contains(id)).then_some(()))
-        })
-        .await;
+        let outcome = self
+            .wait_until("the page never handled the input", async || {
+                let handled = self.delegate.inputs_handled.borrow();
+                Ok(ids.iter().all(|id| handled.contains(id)).then_some(()))
+            })
+            .await;
         let mut handled = self.delegate.inputs_handled.borrow_mut();
         ids.iter().for_each(|id| {
             handled.remove(id);
@@ -1397,6 +1425,10 @@ struct Delegate {
     next_request: Cell<u64>,
     /// Input events Servo has finished with, until the action that sent them takes them back.
     inputs_handled: RefCell<HashSet<InputEventId>>,
+    /// Signalled by whatever a [`View::wait_until`] may be waiting for: a load status, a handled
+    /// input, the backend answering its last request, the page saying it went idle, settled an
+    /// eval's promise or ran mini's script.
+    progress: watch::Sender<()>,
     /// Wakes the page's fetches in flight when it closes, so none outlives it.
     closed: watch::Sender<bool>,
     /// Why the page's script thread panicked, once it has.
@@ -1497,7 +1529,12 @@ impl WebViewDelegate for Delegate {
             };
             answer.await;
             if let Some(delegate) = counted.upgrade() {
-                delegate.backend_loads.set(delegate.backend_loads.get() - 1);
+                let left = delegate.backend_loads.get() - 1;
+                delegate.backend_loads.set(left);
+                // A settle holds its clock still while any is pending.
+                if left == 0 {
+                    delegate.progress.send_replace(());
+                }
             }
         });
     }
@@ -1509,6 +1546,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        self.progress.send_replace(());
         if status != LoadStatus::Complete {
             return;
         }
@@ -1532,6 +1570,7 @@ impl WebViewDelegate for Delegate {
         _result: InputEventResult,
     ) {
         self.inputs_handled.borrow_mut().insert(id);
+        self.progress.send_replace(());
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
@@ -1544,6 +1583,10 @@ impl WebViewDelegate for Delegate {
         level: servo::ConsoleLogLevel,
         message: String,
     ) {
+        if is_progress(&message) {
+            self.progress.send_replace(());
+            return;
+        }
         if matches!(
             level,
             servo::ConsoleLogLevel::Error | servo::ConsoleLogLevel::Warn
@@ -1551,6 +1594,13 @@ impl WebViewDelegate for Delegate {
             eprintln!("[console.{level:?}] {message}");
         }
     }
+}
+
+/// Servo puts the label of the page's open `console.group`, as `[label]`, before a message.
+fn is_progress(message: &str) -> bool {
+    message
+        .strip_suffix(PROGRESS_MESSAGE)
+        .is_some_and(|group| group.is_empty() || group.starts_with('[') && group.ends_with(']'))
 }
 
 impl Delegate {
