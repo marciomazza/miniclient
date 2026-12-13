@@ -11,7 +11,7 @@ use std::mem;
 use std::ops::{Deref, Index};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use crossbeam_channel::Sender;
 use devtools_traits::{PageError, ScriptToDevtoolsControlMsg, get_time_stamp};
 use dom_struct::dom_struct;
 use embedder_traits::{
-    ConsoleLogLevel, EmbedderMsg, JavaScriptEvaluationError, ScriptToEmbedderChan,
+    ConsoleLogLevel, EmbedderMsg, JavaScriptEvaluationError, MINI_CLOCK, ScriptToEmbedderChan,
 };
 use fonts::{FontContext, WebFontDocumentContext};
 use js::context::{JSContext, NoGC};
@@ -341,6 +341,11 @@ pub(crate) struct GlobalScope {
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-insecure-navigations-set>
     #[no_trace]
     inherited_upgrade_insecure_navigations_set: DomRefCell<HashSet<UpgradeInsecureNavigations>>,
+
+    /// The virtual clock the mini embedder keeps for this global's page, read without a lock.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared with the embedder"]
+    mini_clock: OnceCell<Arc<AtomicU64>>,
 }
 
 impl GlobalScope {
@@ -482,7 +487,19 @@ impl GlobalScope {
             inherited_upgrade_insecure_navigations_set: DomRefCell::new(
                 inherited_upgrade_insecure_navigations_set,
             ),
+            mini_clock: OnceCell::new(),
         }
+    }
+
+    /// The virtual clock of this global's page, once the embedder has one for the page.
+    pub(crate) fn mini_clock(&self) -> Option<&AtomicU64> {
+        if self.mini_clock.get().is_none() {
+            let clock = self
+                .webview_id()
+                .and_then(|page| (MINI_CLOCK.get()?.clock)(page));
+            let _ = self.mini_clock.set(clock?);
+        }
+        self.mini_clock.get().map(Arc::as_ref)
     }
 
     /// The message-port router Id of the global, if any

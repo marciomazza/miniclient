@@ -13,8 +13,12 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_config::pref;
 use time::Duration;
 
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentTimelineBinding::DocumentTimelineMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::inheritance::Castable;
 use crate::dom::types::{AnimationTimeline, Window};
+use crate::event_loop::mini_handlers::page_clock;
 
 /// <https://drafts.csswg.org/web-animations-1/#the-documenttimeline-interface>
 #[dom_struct]
@@ -29,6 +33,10 @@ pub(crate) struct DocumentTimeline {
     ///   - <https://html.spec.whatwg.org/multipage/#concept-settings-object-time-origin>
     #[no_trace]
     origin_offset: Duration,
+    /// How far the page's virtual clock ran ahead before this timeline's document, which runs
+    /// only the time it gained since.
+    #[no_trace]
+    clock_origin: Duration,
 }
 
 impl DocumentTimeline {
@@ -38,17 +46,19 @@ impl DocumentTimeline {
         proto: Option<HandleObject>,
         origin_time: Duration,
     ) -> DomRoot<Self> {
-        let duration_since_time_origin =
-            CrossProcessInstant::now() - window.navigation_start() - origin_time;
-        reflect_dom_object_with_proto(
+        let timeline = reflect_dom_object_with_proto(
             cx,
             Box::new(Self {
-                animation_timeline: AnimationTimeline::new_inherited(duration_since_time_origin),
+                animation_timeline: AnimationTimeline::new_inherited(Duration::ZERO),
                 origin_offset: origin_time,
+                // Counts from the document's start, as the document's own timeline does.
+                clock_origin: window.Document().Timeline().clock_origin(),
             }),
             window,
             proto,
-        )
+        );
+        timeline.update(window);
+        timeline
     }
 
     pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<DocumentTimeline> {
@@ -62,6 +72,7 @@ impl DocumentTimeline {
             Box::new(Self {
                 animation_timeline: AnimationTimeline::new_inherited(duration),
                 origin_offset: Duration::ZERO,
+                clock_origin: page_clock(window.upcast()),
             }),
             window,
         )
@@ -74,7 +85,12 @@ impl DocumentTimeline {
 
     /// The current clock time, which [`Self::update`] gives the timeline.
     pub(crate) fn now(&self, window: &Window) -> Duration {
-        CrossProcessInstant::now() - window.navigation_start() - self.origin_offset
+        CrossProcessInstant::now() - window.navigation_start() - self.origin_offset +
+            (page_clock(window.upcast()) - self.clock_origin)
+    }
+
+    pub(crate) fn clock_origin(&self) -> Duration {
+        self.clock_origin
     }
 
     /// Increments the current value of the timeline by a specific number of seconds.

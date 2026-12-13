@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::ffi::CStr;
+use std::sync::atomic::Ordering::Relaxed;
 
 use embedder_traits::{MINI_HOOKS, MiniHooks, MiniScriptCommand, Thrown};
 use html5ever::local_name;
@@ -23,6 +24,7 @@ use servo_config::pref;
 use style::animation::{AnimationState as StyloState, KeyframesIterationState};
 use style::invalidation::element::restyle_hints::RestyleHint;
 use stylo_atoms::Atom;
+use time::Duration;
 use webdriver::error::ErrorStatus;
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
@@ -564,7 +566,7 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
     }
     // SAFETY: `cx` is in the realm of `global`, where the object is created.
     rooted!(&in(cx) let native = unsafe { JS_NewPlainObject(cx) });
-    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 4] = [
+    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 7] = [
         (c"notify", |cx| {
             crate::native_raw_obj_fn!(cx, notify, c"notify", 0, 0)
         }),
@@ -576,6 +578,15 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
         }),
         (c"animations", |cx| {
             crate::native_raw_obj_fn!(cx, animations, c"animations", 1, 0)
+        }),
+        (c"clock", |cx| {
+            crate::native_raw_obj_fn!(cx, clock, c"clock", 0, 0)
+        }),
+        (c"clockOrigin", |cx| {
+            crate::native_raw_obj_fn!(cx, clock_origin, c"clockOrigin", 0, 0)
+        }),
+        (c"advanceClock", |cx| {
+            crate::native_raw_obj_fn!(cx, advance_clock, c"advanceClock", 2, 0)
         }),
     ];
     // Each function is rooted before the next allocation, which may collect garbage.
@@ -681,10 +692,9 @@ fn names(cx: &mut JSContext, args: CallArgs) -> bool {
     true
 }
 
-/// Answers `[held, next]` for the calling document, in ms like `short`: `held` counts its pending
-/// animation events and its finite CSS animations and transitions of at most `short` with delay,
-/// `next` the time until the first finite one ends, or -1. Infinite or paused ones count in
-/// neither. Flushes pending style first, and has the rendering update soon for pending events.
+/// Answers `[held, next, events]` for the calling document, in ms like `short`: its finite CSS
+/// animations and transitions of at most `short` with delay, the time until the first one ends or
+/// -1, and its pending animation events. Flushes style, and may ask for a rendering update.
 #[expect(unsafe_code)]
 fn animations(cx: &mut JSContext, args: CallArgs) -> bool {
     // SAFETY: the argument and return value are rooted by the call.
@@ -713,7 +723,7 @@ fn animations(cx: &mut JSContext, args: CallArgs) -> bool {
     }
     let now = timeline.now(window).as_seconds_f64();
     let manager = document.animation_manager();
-    let mut held = manager.pending_event_count() as f64;
+    let mut held = 0.;
     let mut next = f64::INFINITY;
     let mut finite = |end: f64, length: f64| {
         next = next.min(end - now);
@@ -746,8 +756,82 @@ fn animations(cx: &mut JSContext, args: CallArgs) -> bool {
     } else {
         -1.
     };
+    let events = manager.pending_event_count() as f64;
     render_soon_for_events(&document);
-    vec![held, next].to_jsval(cx, rval);
+    vec![held, next, events].to_jsval(cx, rval);
+    true
+}
+
+/// How far the virtual clock of the page `global` belongs to runs ahead of real time. Its frames
+/// and workers share it.
+pub(crate) fn page_clock(global: &GlobalScope) -> Duration {
+    global.mini_clock().map_or(Duration::ZERO, |clock| {
+        Duration::milliseconds(clock.load(Relaxed) as i64)
+    })
+}
+
+/// The page's virtual clock, in ms.
+#[expect(unsafe_code)]
+fn clock(cx: &mut JSContext, args: CallArgs) -> bool {
+    let Some(window) = calling_window() else {
+        return not_in_a_window(cx);
+    };
+    let ms = page_clock(window.upcast()).whole_milliseconds() as f64;
+    // SAFETY: the return value is rooted by the call.
+    ms.to_jsval(cx, unsafe { MutableHandleValue::from_raw(args.rval()) });
+    true
+}
+
+/// The `clock()` the calling document started at, which its timeline and `performance.now()`
+/// count from.
+#[expect(unsafe_code)]
+fn clock_origin(cx: &mut JSContext, args: CallArgs) -> bool {
+    let Some(window) = calling_window() else {
+        return not_in_a_window(cx);
+    };
+    let ms = window
+        .Document()
+        .Timeline()
+        .clock_origin()
+        .whole_milliseconds() as f64;
+    // SAFETY: the return value is rooted by the call.
+    ms.to_jsval(cx, unsafe { MutableHandleValue::from_raw(args.rval()) });
+    true
+}
+
+/// Runs the page's virtual clock ahead by whole `ms`, from its top-level document only, and
+/// brings that document's animations along at once, as Servo's own testing clock does. Their
+/// events wait for the next frame, or only for this task to end when `render` is true.
+#[expect(unsafe_code)]
+fn advance_clock(cx: &mut JSContext, args: CallArgs) -> bool {
+    // SAFETY: the arguments are rooted by the call.
+    let (ms, render) = unsafe {
+        (
+            HandleValue::from_raw(args.get(0)),
+            HandleValue::from_raw(args.get(1)),
+        )
+    };
+    let Some(window) = calling_window() else {
+        return not_in_a_window(cx);
+    };
+    let ms = if ms.is_number() { ms.to_number() } else { 0. };
+    if let Some(clock) = window
+        .as_global_scope()
+        .mini_clock()
+        .filter(|_| window.is_top_level()) &&
+        ms.is_finite()
+    {
+        clock.fetch_add(ms.max(0.) as u64, Relaxed);
+        let document = window.Document();
+        update_timeline(&document);
+        let now = document.current_animation_timeline_value();
+        (document.animation_manager()).update_for_new_timeline_value(&window, now);
+        document.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
+        if render.is_boolean() && render.to_boolean() {
+            render_soon_for_events(&document);
+        }
+    }
+    args.rval().set(UndefinedValue());
     true
 }
 

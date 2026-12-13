@@ -6,7 +6,8 @@
 //! same. An element is named by its WebDriver id, and refused as WebDriver refuses it. A command
 //! runs in the top-level browsing context only, never in a frame.
 
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::GenericSender;
@@ -113,3 +114,13 @@ pub struct MiniHooks {
 /// shortcut: a process-wide hook reaches the embedder only while Servo runs in one process;
 /// with multiprocess on, script runs elsewhere and would need an `EmbedderMsg` instead.
 pub static MINI_HOOKS: OnceLock<MiniHooks> = OnceLock::new();
+
+/// The virtual clock the embedder keeps for each page, which its pages run in real time without.
+pub struct MiniClock {
+    /// The ms the page's virtual clock runs ahead of real time, which its script advances. Every
+    /// document of the page shares it, so the time they read never steps back across a navigation.
+    pub clock: Box<dyn Fn(WebViewId) -> Option<Arc<AtomicU64>> + Send + Sync>,
+}
+
+/// Installed once by the embedder, as [`MINI_HOOKS`] is.
+pub static MINI_CLOCK: OnceLock<MiniClock> = OnceLock::new();
