@@ -66,3 +66,4 @@ pub use crate::dom::html::form_controls::input_type::submit_input_type::DEFAULT_
 pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
 pub use crate::engine::handle::JSEngineSetup;
 pub use crate::engine::init::init;
+pub use crate::scripting::mini_module_stencils;

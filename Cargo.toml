@@ -44,6 +44,8 @@ servo = { path = "servo/components/servo", default-features = false, features = 
 servo-net-traits = { path = "servo/components/shared/net" }
 # The channels of the storage threads, for the test that their exit is not awaited forever.
 servo-storage-traits = { path = "servo/components/shared/storage" }
+# The parse counter and memory bound of the module stencil cache.
+servo-script = { path = "servo/components/script", default-features = false }
 glob = "0.3"
 proptest = "1.11"
 regex = "1"

@@ -3320,6 +3320,7 @@ dependencies = [
  "servo",
  "servo-base",
  "servo-net-traits",
+ "servo-script",
  "servo-storage-traits",
  "tokio",
  "url",

@@ -73,6 +73,7 @@ use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 use crate::scripting::import_map::{ImportMap, ReferringScript};
+use crate::scripting::mini_module_stencils::{self, ModuleKey};
 use crate::scripting::module_loading::{
     LoadState, host_load_imported_module, load_requested_modules,
 };
@@ -227,7 +228,19 @@ impl ModuleTree {
 
         unsafe {
             // Step 7. Let result be ParseModule(source, settings's realm, script).
-            rooted!(&in(cx) let module_script = CompileModule1(cx, compile_options.ptr, &mut source));
+            // Inline modules often differ on every page: caching them would only grow the cache.
+            let module_script = if module_source.external {
+                let key = ModuleKey {
+                    url: url.as_str(),
+                    line_number,
+                    introduction_type,
+                    source: &module_source.source,
+                };
+                mini_module_stencils::compile_module(cx, &compile_options, key, &mut source)
+            } else {
+                CompileModule1(cx, compile_options.ptr, &mut source)
+            };
+            rooted!(&in(cx) let module_script = module_script);
 
             // Step 8. If result is a list of errors, then:
             if module_script.is_null() {

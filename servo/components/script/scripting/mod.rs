@@ -4,6 +4,7 @@
 
 pub(crate) mod fetching_options;
 pub(crate) mod import_map;
+pub mod mini_module_stencils;
 mod module_loading;
 pub(crate) mod script_execution;
 pub(crate) mod script_module;

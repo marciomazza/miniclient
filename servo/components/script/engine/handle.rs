@@ -31,5 +31,7 @@ impl Drop for JSEngineSetup {
         while !self.0.can_shutdown() {
             thread::sleep(Duration::from_millis(50));
         }
+        // Stencils hold strings JS_ShutDown frees; past the wait no runtime is left to cache more.
+        crate::scripting::mini_module_stencils::clear();
     }
 }

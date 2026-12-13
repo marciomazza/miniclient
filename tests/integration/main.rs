@@ -13,6 +13,7 @@ mod fetch;
 mod fetch_modes;
 mod formdata;
 mod htmx_vendor;
+mod module_stencils;
 mod multipart;
 mod prop_fetch;
 mod resource_mounts;
