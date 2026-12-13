@@ -76,41 +76,9 @@
         }
     };
 
-    // Settles run the page's engine-kept clock ahead, in whole ms so `Date` stays exact; every
-    // page clock and CSS animation reads it, so no timer sees less time gone by than its delay.
-    // This document counts from where the clock stood when it began, as its timeline does.
-    const clock = native.clock;
-    const clockOrigin = native.clockOrigin();
-    const gained = () => clock() - clockOrigin;
-    const realNow = performance.now.bind(performance);
-    const virtualNow = () => realNow() + gained();
-    const performanceNow = Performance.prototype.now;
-    Performance.prototype.now = function () {
-        return performanceNow.call(this) + gained();
-    };
-    const Date_ = Date;
-    const dateNow = Date_.now;
-    Date_.now = () => dateNow() + clock();
-    globalThis.Date = new Proxy(Date_, {
-        construct: (target, args, newTarget) =>
-            Reflect.construct(target, args.length ? args : [Date_.now()], newTarget),
-        apply: () => new Date_(Date_.now()).toString(),
-    });
-    Date_.prototype.constructor = globalThis.Date;
-    const requestAnimationFrame_ = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = function (callback) {
-        if (typeof callback !== "function") return requestAnimationFrame_.call(this, callback);
-        return requestAnimationFrame_.call(this, (time) => callback(time + gained()));
-    };
-    // shortcut: adds the offset at read rather than at the event's creation, which differ only
-    // for an event kept across a settle; record it per event if a page compares those.
-    const timeStamp = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp");
-    Object.defineProperty(Event.prototype, "timeStamp", {
-        ...timeStamp,
-        get() {
-            return timeStamp.get.call(this) + gained();
-        },
-    });
+    // Settles run the page's engine-kept clock ahead, in whole ms, and every page clock reads it,
+    // so no timer sees less time gone by than its delay.
+    const virtualNow = performance.now.bind(performance);
 
     // Every pending timeout and interval by the id the page holds, each run by one-shot engine
     // timers so a settle can fire it ahead of time.
