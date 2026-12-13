@@ -1512,9 +1512,13 @@ impl Delegate {
 
 impl WebViewDelegate for Delegate {
     fn notify_new_frame_ready(&self, webview: WebView) {
-        if let Some(rendering) = &self.window_rendering {
-            webview.paint();
-            rendering.present();
+        match &self.window_rendering {
+            Some(rendering) => {
+                webview.paint();
+                rendering.present();
+            }
+            // Frames start when one is painted, and animations tick at each start.
+            None => webview.skip_paint(),
         }
     }
 

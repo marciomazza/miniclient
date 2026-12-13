@@ -32,11 +32,20 @@
     const wakeIfIdle = () => {
         if (!requests && !hurried) wake();
     };
-    // A subresource holds a settle's clock until the task firing its load or error event. On the
-    // document, since an element's `load` never reaches the window.
-    // shortcut: a CSS image fires no event, a media element none of these, and an element outside
-    // the document fires them off it, so those wait for the settle's recheck; hook them if needed.
+    // A subresource holds a settle's clock until the task firing its load or error event, on the
+    // document since an element's `load` never reaches the window, or until the engine wakes it at
+    // the end of the document's last such load, as for a CSS image, which fires none.
+    // shortcut: a media element fires none of these, and an element outside the document fires
+    // them off it, so those wait for the settle's recheck; hook them if needed.
     for (const type of ["load", "error"]) document.addEventListener(type, wakeIfIdle, true);
+    // Finite CSS animations and transitions of up to 1 s hold a settle as I/O does, and so does
+    // each of their events until it is dispatched.
+    const animationsHeld = () => native.animations(1000)[0];
+    for (const type of [
+        ...["animationstart", "animationiteration", "animationend", "animationcancel"],
+        ...["transitionrun", "transitionstart", "transitionend", "transitioncancel"],
+    ])
+        document.addEventListener(type, wakeIfIdle, true);
     const done = () => {
         requests--;
         wakeIfIdle();
@@ -367,9 +376,10 @@
             probe = null;
             advanced = 0;
         }
-        const count = timers.size + requests + hurried;
+        const held = animationsHeld();
+        const count = timers.size + requests + hurried + held;
         const advance = advanced < budget && document.readyState === "complete";
-        if (requests || hurried || (count && !advance)) {
+        if (requests || hurried || held || (count && !advance)) {
             probe = null;
             return notYet(count);
         }

@@ -19,5 +19,6 @@ mod prop_fetch;
 mod resource_mounts;
 mod selectors;
 mod servo_workarounds;
+mod settle_animations;
 mod settle_clock;
 mod third_party_notice;
