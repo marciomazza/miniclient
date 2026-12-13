@@ -27,7 +27,8 @@ AsyncContext = NativeContext
 class AsyncBrowser(NativeBrowser):
     """Opens `AsyncPage`s that share one transport and one set of mounts, keeping one blank page
     booted in the background so opening a page doesn't wait for it. `preboot=False` opens each
-    page on the spot instead, saving that extra page.
+    page on the spot instead, saving that extra page. `virtual_clock=False` makes the pages'
+    settles wait their short timers out in real time instead of advancing the page's clock.
 
     `new_page()` opens a page with cookies, storage and HTTP cache of its own; the pages opened
     by one `new_context()` share theirs.
@@ -43,8 +44,11 @@ class AsyncBrowser(NativeBrowser):
         httpx_transport: httpx.AsyncBaseTransport | None = None,
         mounts: dict[str, Path] | None = None,
         preboot: bool = True,
+        virtual_clock: bool = True,
     ) -> Self:
-        return cls._on_loop(asyncio.get_running_loop(), httpx_transport, mounts, preboot)
+        return cls._on_loop(
+            asyncio.get_running_loop(), httpx_transport, mounts, preboot, virtual_clock
+        )
 
     @classmethod
     def _on_loop(
@@ -53,6 +57,7 @@ class AsyncBrowser(NativeBrowser):
         httpx_transport: httpx.AsyncBaseTransport | None,
         mounts: dict[str, Path] | None,
         preboot: bool,
+        virtual_clock: bool,
     ) -> Self:
         client = new_client(httpx_transport)
         fetch_op, fetch_abort_op = _make_fetch_op(client, loop)
@@ -62,7 +67,10 @@ class AsyncBrowser(NativeBrowser):
             loop.call_soon(_pump_windows, loop)
         # A prebooted page would show an extra, blank window.
         preboot = preboot and not headed
-        self = cast(Self, super().__new__(cls, fetch_op, fetch_abort_op, loop, mounts, preboot))
+        self = cast(
+            Self,
+            super().__new__(cls, fetch_op, fetch_abort_op, loop, mounts, preboot, virtual_clock),
+        )
         self._httpx_client = client
         return self
 
@@ -307,6 +315,7 @@ class Browser:
         httpx_transport: httpx.AsyncBaseTransport | None = None,
         mounts: dict[str, Path] | None = None,
         preboot: bool = True,
+        virtual_clock: bool = True,
     ) -> None:
         try:
             asyncio.get_running_loop()
@@ -318,7 +327,9 @@ class Browser:
                 "(e.g. inside `async def` code) — use AsyncBrowser instead."
             )
         self._loop = asyncio.new_event_loop()
-        self._async = AsyncBrowser._on_loop(self._loop, httpx_transport, mounts, preboot)
+        self._async = AsyncBrowser._on_loop(
+            self._loop, httpx_transport, mounts, preboot, virtual_clock
+        )
 
     def new_page(self, url: str) -> Page:
         """Open a page at `url`, fetching and loading its document as `goto()` does."""

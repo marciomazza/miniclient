@@ -1,4 +1,5 @@
 import gc
+import time
 
 import pytest
 from pytest_httpx2 import HTTPXMock
@@ -26,6 +27,26 @@ def test_pages_are_independent(browser: Browser, httpx_mock: HTTPXMock) -> None:
         el = two.find("#m")
         assert el is not None and el.text == "two"
         assert two.eval("document.cookie") == ""
+
+
+@pytest.mark.parametrize("virtual_clock", [True, False])
+def test_virtual_clock_decides_whether_a_settle_waits_timers_out(
+    httpx_mock: HTTPXMock, virtual_clock: bool
+) -> None:
+    httpx_mock.add_response(
+        url="http://localhost/a",
+        html="""<button onclick="setTimeout(() => this.textContent = 'done', 500)">b</button>""",
+    )
+    with (
+        Browser(virtual_clock=virtual_clock) as browser,
+        browser.new_page("http://localhost/a") as page,
+    ):
+        assert (button := page.find("button"))
+        started = time.monotonic()
+        button.click()
+        waited = time.monotonic() - started >= 0.5
+        assert button.text == "done"
+        assert waited is not virtual_clock
 
 
 def _serve_two_pages(httpx_mock: HTTPXMock) -> None:

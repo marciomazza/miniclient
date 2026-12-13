@@ -109,6 +109,8 @@ pub struct Browser {
     /// Answers every other request of every page; without one, pages reach mounts only.
     backend: Option<Backend>,
     preboot: bool,
+    /// Whether settles fire short timers at once, advancing the page's clock to them.
+    virtual_clock: bool,
     next: Mutex<Option<Opening>>,
     /// Every page opened outside a context, for `close`. Closing one already gone is a no-op.
     pages: Mutex<Vec<runtime::Handle>>,
@@ -117,12 +119,19 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn new(mounts: HashMap<String, PathBuf>, backend: Option<Backend>, preboot: bool) -> Self {
-        let next = preboot.then(|| runtime::open(mounts.clone(), backend.clone(), None, None));
+    pub fn new(
+        mounts: HashMap<String, PathBuf>,
+        backend: Option<Backend>,
+        preboot: bool,
+        virtual_clock: bool,
+    ) -> Self {
+        let next = preboot
+            .then(|| runtime::open(mounts.clone(), backend.clone(), None, None, virtual_clock));
         Self {
             mounts,
             backend,
             preboot,
+            virtual_clock,
             next: Mutex::new(next),
             pages: Mutex::default(),
             contexts: Mutex::default(),
@@ -141,6 +150,7 @@ impl Browser {
                     self.backend.clone(),
                     None,
                     None,
+                    self.virtual_clock,
                 ));
             }
             prebooted
@@ -158,7 +168,8 @@ impl Browser {
         let first = first_url(url)?;
         let blank = self.take_blank().await?;
         let (mounts, backend) = (self.mounts.clone(), self.backend.clone());
-        let open = |first| runtime::open(mounts, backend, Some(first), None);
+        let virtual_clock = self.virtual_clock;
+        let open = |first| runtime::open(mounts, backend, Some(first), None, virtual_clock);
         let page = page_at(blank, first, None, open).await?;
         self.pages
             .lock()
@@ -183,6 +194,7 @@ impl Browser {
         Ok(Context {
             mounts: self.mounts.clone(),
             backend: self.backend.clone(),
+            virtual_clock: self.virtual_clock,
             context,
         })
     }
@@ -244,6 +256,7 @@ impl Drop for OpenContext {
 pub struct Context {
     mounts: HashMap<String, PathBuf>,
     backend: Option<Backend>,
+    virtual_clock: bool,
     context: Arc<OpenContext>,
 }
 
@@ -256,8 +269,9 @@ impl Context {
             .expect("blank mutex poisoned")
             .take();
         let (mounts, backend) = (self.mounts.clone(), self.backend.clone());
-        let context = self.context.context;
-        let open = |first| runtime::open(mounts, backend, Some(first), Some(context));
+        let (context, virtual_clock) = (self.context.context, self.virtual_clock);
+        let open =
+            |first| runtime::open(mounts, backend, Some(first), Some(context), virtual_clock);
         page_at(blank, first, Some(self.context.clone()), open).await
     }
 
@@ -527,7 +541,7 @@ mod tests {
     }
 
     fn browser() -> Browser {
-        Browser::new(HashMap::new(), Some(Arc::new(Empty)), false)
+        Browser::new(HashMap::new(), Some(Arc::new(Empty)), false, true)
     }
 
     async fn empty_page() -> Page {
@@ -590,11 +604,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_headed_click_keeps_a_browsers_timing() {
-        crate::runtime::HEADED_INPUT_TIMING.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::runtime::HEADED_TIMING.store(true, std::sync::atomic::Ordering::Relaxed);
         let fastest = fastest_click().await;
         assert!(
             fastest >= std::time::Duration::from_millis(20),
             "{fastest:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_headed_page_waits_timers_out() {
+        crate::runtime::HEADED_TIMING.store(true, std::sync::atomic::Ordering::Relaxed);
+        let page = empty_page().await;
+        let started = std::time::Instant::now();
+        page.eval("setTimeout(() => {}, 300)".into(), Wait::Settle)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(300),
+            "{elapsed:?}"
         );
     }
 
@@ -626,7 +655,7 @@ mod tests {
     const RUN: [&str; 1] = ["globalThis.__mini ? __mini.run("];
     /// The settle probe. Wrappers injected into the page count its requests and timers, which
     /// Servo's fetch, XHR and timer code would have to be patched to count in Rust.
-    const PROBE: &str = "globalThis.__mini ? __mini.busy(";
+    const PROBE: &str = "(blocked) => globalThis.__mini ? __mini.busy(";
     /// The binding of a registered Rust function, which gives each new document a global.
     const BIND: &str = "__mini.bindRust(";
     /// That binding at registration, which goes through the eval.
@@ -833,7 +862,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_page_of_a_context_takes_the_webview_booted_ahead() {
-        let browser = Browser::new(HashMap::new(), Some(Arc::new(Empty)), true);
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(Empty)), true, true);
         let context = browser.new_context().await.unwrap();
         let blank = (context.context.blank.lock().unwrap()).expect("a WebView booted ahead");
 
@@ -857,7 +886,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_taken_as_its_context_closes_fails_as_the_context_does() {
-        let browser = Browser::new(HashMap::new(), Some(Arc::new(Empty)), true);
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(Empty)), true, true);
         let context = browser.new_context().await.unwrap();
         let blank = context.context.blank.lock().unwrap().take();
         context.close();

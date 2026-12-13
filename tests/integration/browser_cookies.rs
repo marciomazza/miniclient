@@ -38,7 +38,7 @@ async fn document_cookie_reaches_request_cookie_header() {
 async fn a_new_page_starts_without_cookies_or_web_storage() {
     let mock = MockFetchBackend::new();
     mock.html(BLANK_URL, "");
-    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false, true);
     let first = browser.new_page(BLANK_URL).await.unwrap();
     common::arun_async(
         &first,
@@ -132,7 +132,7 @@ async fn a_new_page_starts_with_an_empty_http_cache() {
     let mock = MockFetchBackend::new();
     mock.html(BLANK_URL, "");
     mock.reply(url, 200, &[("cache-control", "max-age=3600")], b"ok");
-    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
     let fetch_twice = format!("fetch('{url}').then(() => fetch('{url}')).then(r => r.text())");
     let hits = || mock.requests().iter().filter(|r| r.url == url).count();
 

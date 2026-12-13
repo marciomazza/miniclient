@@ -74,7 +74,9 @@ impl Browser {
     /// and `fetch_abort` cancels one by id. `op_fetch_hop`'s bridge captures the caller's
     /// context along with the loop.
     #[new]
-    #[pyo3(signature = (fetch, fetch_abort, event_loop, mounts=None, preboot=true))]
+    #[pyo3(
+        signature = (fetch, fetch_abort, event_loop, mounts=None, preboot=true, virtual_clock=true)
+    )]
     fn new(
         py: Python<'_>,
         fetch: Py<PyAny>,
@@ -82,6 +84,7 @@ impl Browser {
         event_loop: Bound<'_, PyAny>,
         mounts: Option<HashMap<String, PathBuf>>,
         preboot: bool,
+        virtual_clock: bool,
     ) -> PyResult<Self> {
         let fetch_locals = pyo3_async_runtimes::TaskLocals::new(event_loop).copy_context(py)?;
         let backend = ops::PythonFetchBackend {
@@ -93,6 +96,7 @@ impl Browser {
             mounts.unwrap_or_default(),
             Some(std::sync::Arc::new(backend)),
             preboot,
+            virtual_clock,
         )))
     }
 

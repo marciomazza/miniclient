@@ -178,7 +178,7 @@ pub async fn page_at(
     backend: Backend,
     url: &str,
 ) -> Page {
-    Browser::new(mounts, Some(backend), false)
+    Browser::new(mounts, Some(backend), false, true)
         .new_page(url)
         .await
         .expect("the page loads")

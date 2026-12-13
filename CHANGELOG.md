@@ -52,6 +52,10 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
 - `MINI_HEADED=1` shows each page in a window, and `MINI_SLOWMO_MS=<n>` pauses after each page
   action, to watch a test run. A page in a window keeps a browser's input timing, while a
   headless one handles input at once instead of at its next rendering opportunity.
+- A virtual clock in the settle: a page left with only short timers pending (a debounce, an htmx
+  `delay:`) has its clock advanced to them and fires them in order, instead of each action
+  waiting them out. `Date`, `performance.now()`, frame and event times follow it.
+  `Browser(virtual_clock=False)` turns it off, and a page in a window keeps real time.
 - The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
   links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
 

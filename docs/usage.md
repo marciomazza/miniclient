@@ -36,6 +36,9 @@ on exit.
 - `preboot` — `True` by default: the `Browser` keeps a blank `WebView` booted for the next
   `new_page()` or the first page of the next `new_context()`. `False` boots each page's `WebView`
   when it opens, which is slower but saves the memory of that spare `WebView`.
+- `virtual_clock` — `True` by default: when a page has nothing left to settle but short timers, its
+  clock jumps ahead to them instead of the test waiting them out (see
+  [the virtual clock](#the-virtual-clock)). `False` waits for them in real time.
 
 The `Browser` boots the next page in the background, so opening a page per test is nearly free.
 Every page has its own DOM and shares the `Browser`'s httpx client. A page from `new_page()` also
@@ -266,6 +269,31 @@ Both wait for the page to settle: no load pending, no `fetch()` or XHR in flight
 htmx request or another framework's async work) and no timer of up to 1 s pending. Longer timers
 and intervals are not waited for.
 
+### The virtual clock
+
+A debounce or an htmx `delay:` would make every action wait out its timer. Instead, once a page
+has nothing pending but timers, with at least one of up to 1 s, mini advances the page's clock to
+the timer due first and fires it at once, then settles again, as Playwright's
+`clock.fast_forward()` does. The page sees the events it would see in a browser, in the same
+order:
+
+- timers fire by due time, the first scheduled first on a tie, one task at a time; those they
+  schedule take their turn, and a longer timer or an interval due earlier fires first;
+- `Date`, `Date.now()`, `performance.now()`, `requestAnimationFrame` times and event `timeStamp`s
+  read the advanced clock, so a timer never finds less time gone by than its delay;
+- the clock never moves while a request or a load is pending, including an image or script the
+  page added after its load: I/O stays in real time, and so do the keys of one `type()`, which no
+  settle comes between.
+
+One settle advances the clock by at most 30 s, the time it waits before failing, so a timer that
+keeps rescheduling itself is waited out in real time from there on, as without the virtual clock.
+Intervals alone never make a settle wait, nor advance the clock.
+
+What does not follow the virtual clock: CSS animations and `document.timeline`, which run in real
+time; and a new document, which starts with the real time again, so `Date` steps back by the time
+advanced in the previous one. A page in a window (`MINI_HEADED`) keeps real time, and so does a
+`Browser` created with `virtual_clock=False`.
+
 ## Submitting forms
 
 `request_submit()` submits a `<form>` element:
@@ -326,5 +354,6 @@ pytest does with `-n0` and in each `pytest-xdist` worker. With `MINI_HEADED`, `p
 no blank window waits for the next page.
 
 A headed page keeps a browser's timing: it handles each input event at its next rendering
-opportunity, up to 20 ms later, where a headless page handles it at once. A `click()` takes up to
-60 ms more there.
+opportunity, up to 20 ms later, where a headless page handles it at once, and its settles wait
+out short timers in real time instead of advancing [the virtual clock](#the-virtual-clock). A
+`click()` takes up to 60 ms more there.

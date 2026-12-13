@@ -629,6 +629,7 @@ async fn goto_executes_a_module_script_from_a_resource_mount() {
         HashMap::from([("http://localhost/ext/".into(), dir.clone())]),
         Some(Arc::new(mock.clone())),
         false,
+        true,
     )
     .new_page("http://localhost/")
     .await
@@ -670,7 +671,7 @@ async fn a_new_page_starts_with_its_url_as_the_only_history_entry() {
     for preboot in [false, true] {
         let mock = MockFetchBackend::new();
         mock.html("http://localhost/a", "<p>a</p>");
-        let page = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot)
+        let page = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot, true)
             .new_page("http://localhost/a")
             .await
             .unwrap();
@@ -686,7 +687,7 @@ async fn a_new_page_fetches_its_url_through_the_backend() {
     for preboot in [false, true] {
         let mock = MockFetchBackend::new();
         mock.html("http://localhost/a", "<p>a</p>");
-        let _page = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot)
+        let _page = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot, true)
             .new_page("http://localhost/a")
             .await
             .unwrap();
@@ -700,7 +701,7 @@ async fn a_new_page_raises_when_its_first_document_fails_to_load() {
     for preboot in [false, true] {
         // No route for /boom -- the mock answers it with a connection-style error.
         let mock = MockFetchBackend::new();
-        let opened = Browser::new(HashMap::new(), Some(Arc::new(mock)), preboot)
+        let opened = Browser::new(HashMap::new(), Some(Arc::new(mock)), preboot, true)
             .new_page("http://localhost/boom")
             .await;
         assert!(opened.is_err(), "preboot: {preboot}");
@@ -737,7 +738,7 @@ async fn goto_carries_cookies_and_history_over() {
             &format!("<p>{path}</p>"),
         );
     }
-    let page = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), true)
+    let page = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), true, true)
         .new_page("http://localhost/dir/a")
         .await
         .unwrap();

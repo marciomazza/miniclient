@@ -80,6 +80,8 @@ const MINI_JS: &str = include_str!("mini.js");
 const RUST_CALL_PATH: &str = "/__mini_rust/";
 /// A page that never settles fails the eval instead of hanging the test suite.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a settle holds the page's clock, with work left, before it logs why.
+const HOLD_NOTICE: Duration = Duration::from_secs(1);
 
 pub type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
 type ViewId = u64;
@@ -91,6 +93,7 @@ enum Command {
         backend: Option<Backend>,
         url: Option<Url>,
         context: Option<ContextId>,
+        virtual_clock: bool,
         reply: oneshot::Sender<Result<Handle, EvalError>>,
     },
     NewContext {
@@ -512,13 +515,14 @@ pub(crate) fn syntax_error(message: String) -> EvalError {
 #[cfg(test)]
 pub(crate) static SCRIPTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Gives headless pages the input timing of a headed one, which tests cannot open. Never set
-/// back: it holds with a process per test, as in nextest.
+/// Gives headless pages the timing of a headed one, which tests cannot open. Never set back: it
+/// holds with a process per test, as in nextest.
 #[cfg(test)]
-pub(crate) static HEADED_INPUT_TIMING: std::sync::atomic::AtomicBool =
+pub(crate) static HEADED_TIMING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// The one place that sends a page a script, so that [`SCRIPTS`] misses none.
+/// Sends a page a script, recording it in [`SCRIPTS`]; only
+/// [`View::call_with_loads_pending`] sends one otherwise, and records it too.
 fn evaluate_javascript(
     webview: &WebView,
     script: &str,
@@ -536,9 +540,10 @@ async fn handle(command: Command) {
             backend,
             url,
             context,
+            virtual_clock,
             reply,
         } => {
-            let opened = open_view(mounts, backend, url, context).await;
+            let opened = open_view(mounts, backend, url, context, virtual_clock).await;
             // Nobody is left to close a page whose opener gave up waiting.
             if let Err(Ok(handle)) = reply.send(opened) {
                 remove_view(handle.view);
@@ -732,6 +737,7 @@ async fn open_view(
     backend: Option<Backend>,
     url: Option<Url>,
     context: Option<ContextId>,
+    virtual_clock: bool,
 ) -> Result<Handle, EvalError> {
     let engine = engine();
     let window = match headed::request_window() {
@@ -764,6 +770,7 @@ async fn open_view(
         rust_functions: RefCell::default(),
         boot_load_pending: Cell::new(url.is_none()),
         loads_completed: Cell::new(0),
+        backend_loads: Cell::new(0),
         // The first load, which the builder starts.
         loads_expected: Cell::new(1),
         navigation_error: RefCell::default(),
@@ -791,6 +798,7 @@ async fn open_view(
         window,
         context: Cell::new(context),
         data_threads,
+        virtual_clock,
     });
     let id = engine.next_view.get();
     engine.next_view.set(id + 1);
@@ -810,6 +818,8 @@ struct View {
     /// The context that closes this view with it; a view with data threads of its own has none.
     context: Cell<Option<ContextId>>,
     data_threads: Arc<DataThreads>,
+    /// Whether a settle left with only short timers pending advances the page's clock to them.
+    virtual_clock: bool,
 }
 
 /// What `__mini.run`/`__mini.take` answer, as JSON.
@@ -946,13 +956,48 @@ impl View {
     /// so a navigation one of them started is already expected by then.
     async fn settle(&self) -> Result<(), EvalError> {
         let mut fresh = true;
+        // Waiting timers out in real time fails after `TIMEOUT`, so a page needing more virtual
+        // time than that is as stuck, and from there on its timers are waited out again.
+        let budget = if self.virtual_clock && !self.browser_timing() {
+            TIMEOUT.as_millis()
+        } else {
+            0
+        };
+        // When the clock first stood still with work left, and whether that has been logged.
+        let mut held_since = None;
+        let mut logged = false;
         poll_until("requests or timers kept the page busy", async || {
             self.settle_loads().await?;
-            let busy = self
-                .evaluate(&format!("globalThis.__mini ? __mini.busy({fresh}) : 0"))
+            // A subresource the page added after its load may still be on its way, or answered
+            // but not yet handled by the page, as an image whose `onerror` has yet to run. The
+            // page's own load blockers are read in the task that decides, so none slips between.
+            let by_backend = budget > 0 && self.delegate.backend_loads.get() > 0;
+            let advance = if by_backend { 0 } else { budget };
+            let (blocked, busy) = self
+                .call_with_loads_pending(&format!(
+                    "(blocked) => globalThis.__mini \
+                     ? __mini.busy({fresh}, blocked ? 0 : {advance}) : 0"
+                ))
                 .await?;
             fresh = false;
-            Ok((matches!(busy, JSValue::Number(n) if n == 0.0) && !self.loading()).then_some(()))
+            if (by_backend || advance > 0 && blocked) && busy > 0.0 {
+                let since = *held_since.get_or_insert_with(Instant::now);
+                if !logged && since.elapsed() > HOLD_NOTICE {
+                    logged = true;
+                    let reason = if by_backend {
+                        "the fetch backend has a request to answer"
+                    } else {
+                        "the document has loads pending"
+                    };
+                    log::debug!(
+                        "[mini] a settle has held the page's clock for over {HOLD_NOTICE:?}, so its \
+                         timers wait in real time: {reason}"
+                    );
+                }
+            } else {
+                held_since = None;
+            }
+            Ok((busy == 0.0 && !self.loading()).then_some(()))
         })
         .await
     }
@@ -1035,6 +1080,22 @@ impl View {
         self.script_command(|reply| {
             self.webview
                 .run_mini_script_command(MiniScriptCommand::GetUrl { reply })
+        })
+        .await?
+        .map_err(|error| refusal(error, None))
+    }
+
+    /// Calls the JS function `function` with whether a subresource still delays the document's
+    /// load event, answering that and the number it returns.
+    async fn call_with_loads_pending(&self, function: &str) -> Result<(bool, f64), EvalError> {
+        #[cfg(test)]
+        SCRIPTS.lock().expect("poisoned").push(function.into());
+        self.script_command(|reply| {
+            self.webview
+                .run_mini_script_command(MiniScriptCommand::CallWithLoadsPending {
+                    function: function.to_owned(),
+                    reply,
+                })
         })
         .await?
         .map_err(|error| refusal(error, None))
@@ -1271,14 +1332,14 @@ impl View {
         self.settle().await
     }
 
-    /// Whether Servo handles the page's input at once rather than at its next rendering
-    /// opportunity: a headed page keeps a browser's timing, to be followed by eye.
-    fn immediate_input(&self) -> bool {
+    /// Whether the page keeps a browser's timing, input held for the next rendering
+    /// opportunity and timers waited out, as a headed page does, to be followed by eye.
+    fn browser_timing(&self) -> bool {
         #[cfg(test)]
-        if HEADED_INPUT_TIMING.load(std::sync::atomic::Ordering::Relaxed) {
-            return false;
+        if HEADED_TIMING.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
         }
-        self.window.is_none()
+        self.window.is_some()
     }
 
     /// Sends `events` to the element with WebDriver id `target` and waits until Servo has
@@ -1290,7 +1351,7 @@ impl View {
                 self.webview.notify_input_event_on_element(
                     event,
                     target.to_owned(),
-                    self.immediate_input(),
+                    !self.browser_timing(),
                 )
             })
             .collect();
@@ -1329,6 +1390,8 @@ struct Delegate {
     boot_load_pending: Cell<bool>,
     loads_completed: Cell<u64>,
     loads_expected: Cell<u64>,
+    /// Requests the fetch backend has yet to answer.
+    backend_loads: Cell<u64>,
     /// Why the last main-frame load failed, for `navigate` to raise.
     navigation_error: RefCell<Option<String>>,
     next_request: Cell<u64>,
@@ -1395,38 +1458,46 @@ impl WebViewDelegate for Delegate {
         let delegate = self.me.clone();
         // Subscribed before the task first runs, so a close in between is not missed.
         let mut closed = self.closed.subscribe();
+        self.backend_loads.set(self.backend_loads.get() + 1);
         tokio::task::spawn_local(async move {
-            let id = request.id.clone();
-            let gone = async {
-                tokio::select! {
-                    () = load.cancelled() => {}
-                    _ = closed.wait_for(|closed| *closed) => {}
-                }
-            };
-            let outcome = tokio::select! {
-                outcome = backend.fetch(request) => outcome,
-                () = gone => {
-                    if let Err(error) = backend.abort(&id) {
-                        eprintln!("[mini] aborting {url}: {error}");
+            let counted = delegate.clone();
+            let answer = async move {
+                let id = request.id.clone();
+                let gone = async {
+                    tokio::select! {
+                        () = load.cancelled() => {}
+                        _ = closed.wait_for(|closed| *closed) => {}
                     }
-                    return;
+                };
+                let outcome = tokio::select! {
+                    outcome = backend.fetch(request) => outcome,
+                    () = gone => {
+                        if let Err(error) = backend.abort(&id) {
+                            eprintln!("[mini] aborting {url}: {error}");
+                        }
+                        return;
+                    }
+                };
+                match (outcome, delegate.upgrade()) {
+                    (Ok(response), _) => {
+                        let reply = Reply {
+                            status: response.status,
+                            headers: response
+                                .headers
+                                .iter()
+                                .map(|(k, v)| (k.as_str(), v.as_str()))
+                                .collect(),
+                            body: response.body.unwrap_or_default(),
+                        };
+                        respond(load, &url, reply);
+                    }
+                    (Err(error), Some(delegate)) => delegate.fail(load, &url, error),
+                    (Err(_), None) => load.intercept(WebResourceResponse::new(url)).cancel(),
                 }
             };
-            match (outcome, delegate.upgrade()) {
-                (Ok(response), _) => {
-                    let reply = Reply {
-                        status: response.status,
-                        headers: response
-                            .headers
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), v.as_str()))
-                            .collect(),
-                        body: response.body.unwrap_or_default(),
-                    };
-                    respond(load, &url, reply);
-                }
-                (Err(error), Some(delegate)) => delegate.fail(load, &url, error),
-                (Err(_), None) => load.intercept(WebResourceResponse::new(url)).cancel(),
+            answer.await;
+            if let Some(delegate) = counted.upgrade() {
+                delegate.backend_loads.set(delegate.backend_loads.get() - 1);
             }
         });
     }
@@ -1634,6 +1705,7 @@ pub(crate) fn open(
     backend: Option<Backend>,
     url: Option<Url>,
     context: Option<Context>,
+    virtual_clock: bool,
 ) -> oneshot::Receiver<Result<Handle, EvalError>> {
     let (reply, rx) = oneshot::channel();
     send(Command::Open {
@@ -1641,6 +1713,7 @@ pub(crate) fn open(
         backend,
         url,
         context: context.map(|context| context.id),
+        virtual_clock,
         reply,
     });
     rx
@@ -1844,13 +1917,13 @@ mod tests {
         let url = url::Url::parse("http://localhost/missing").unwrap();
         // Without a backend or mounts, the first document cannot load.
         assert!(
-            open(HashMap::new(), None, Some(url), None)
+            open(HashMap::new(), None, Some(url), None, true)
                 .blocking_recv()
                 .unwrap()
                 .is_err()
         );
         // Views are numbered in opening order, so the failed one is just before the next.
-        let next = open(HashMap::new(), None, None, None)
+        let next = open(HashMap::new(), None, None, None, true)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1869,7 +1942,7 @@ mod tests {
     // cleared timer must not keep a settle waiting.
     #[test]
     fn clearing_a_long_timeout_does_not_pin_settle() {
-        let rt = open(HashMap::new(), None, None, None)
+        let rt = open(HashMap::new(), None, None, None, true)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1892,7 +1965,7 @@ mod tests {
 
     #[test]
     fn a_script_command_dropped_by_an_idle_page_fails_at_once_with_the_cause() {
-        let rt = open(HashMap::new(), None, None, None)
+        let rt = open(HashMap::new(), None, None, None, true)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1933,6 +2006,7 @@ mod tests {
             Some(std::sync::Arc::new(Hanging)),
             None,
             None,
+            true,
         )
         .blocking_recv()
         .unwrap()
@@ -1963,7 +2037,7 @@ mod tests {
 
     #[test]
     fn a_script_thread_panic_fails_the_eval_and_kills_the_page() {
-        let rt = open(HashMap::new(), None, None, None)
+        let rt = open(HashMap::new(), None, None, None, true)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -1992,14 +2066,16 @@ mod tests {
         .unwrap();
         let mounts = HashMap::from([("http://localhost/".to_string(), dir.clone())]);
         let url = url::Url::parse("http://localhost/crash.html").unwrap();
-        let opened = open(mounts, None, Some(url), None).blocking_recv().unwrap();
+        let opened = open(mounts, None, Some(url), None, true)
+            .blocking_recv()
+            .unwrap();
         std::fs::remove_dir_all(dir).ok();
         assert_crashed(opened.map(|_| None));
     }
 
     #[test]
     fn a_script_thread_panic_fails_a_settle_under_way() {
-        let rt = open(HashMap::new(), None, None, None)
+        let rt = open(HashMap::new(), None, None, None, true)
             .blocking_recv()
             .unwrap()
             .unwrap();
@@ -2016,7 +2092,7 @@ mod tests {
 
     #[test]
     fn promise_wait_ignores_an_unowned_long_timer() {
-        let rt = open(HashMap::new(), None, None, None)
+        let rt = open(HashMap::new(), None, None, None, true)
             .blocking_recv()
             .unwrap()
             .unwrap();

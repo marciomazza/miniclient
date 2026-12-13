@@ -37,21 +37,124 @@
             throw err;
         }
     };
-    globalThis.setTimeout = function (fn, ms, ...args) {
-        const id = setTimeout_.call(
-            globalThis,
-            function () {
-                timers.delete(id);
-                return typeof fn === "function" ? fn.apply(this, args) : indirectEval(String(fn));
-            },
-            ms,
-        );
-        if (!(Number(ms) > 1000)) timers.add(id);
+
+    // Settles advance this offset to fire short timers at once; every page clock adds it, so no
+    // timer sees less time gone by than its delay. Whole milliseconds keep `Date` exact.
+    let clockOffset = 0;
+    const realNow = performance.now.bind(performance);
+    const virtualNow = () => realNow() + clockOffset;
+    const performanceNow = Performance.prototype.now;
+    Performance.prototype.now = function () {
+        return performanceNow.call(this) + clockOffset;
+    };
+    const Date_ = Date;
+    const dateNow = Date_.now;
+    Date_.now = () => dateNow() + clockOffset;
+    globalThis.Date = new Proxy(Date_, {
+        construct: (target, args, newTarget) =>
+            Reflect.construct(target, args.length ? args : [Date_.now()], newTarget),
+        apply: () => new Date_(Date_.now()).toString(),
+    });
+    Date_.prototype.constructor = globalThis.Date;
+    const requestAnimationFrame_ = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = function (callback) {
+        if (typeof callback !== "function") return requestAnimationFrame_.call(this, callback);
+        return requestAnimationFrame_.call(this, (time) => callback(time + clockOffset));
+    };
+    // shortcut: adds the offset at read rather than at the event's creation, which differ only
+    // for an event kept across a settle; record it per event if a page compares those.
+    const timeStamp = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp");
+    Object.defineProperty(Event.prototype, "timeStamp", {
+        ...timeStamp,
+        get() {
+            return timeStamp.get.call(this) + clockOffset;
+        },
+    });
+
+    // Every pending timeout and interval by the id the page holds, each run by one-shot engine
+    // timers so a settle can fire it ahead of time.
+    const scheduled = new Map();
+    let hurried = 0;
+    let lastOrder = 0;
+    let nesting = 0;
+    const unhurry = (timer) => {
+        if (timer.hurried) hurried--;
+        timer.hurried = false;
+    };
+    const forget = (id) => {
+        const timer = scheduled.get(id);
+        scheduled.delete(id);
+        timers.delete(id);
+        if (timer) unhurry(timer);
+        return timer;
+    };
+    // `ms` is already a WebIDL long; the 4 ms clamp of nested timers is HTML's.
+    const arm = (timer, ms) => {
+        ms = Math.max(0, ms);
+        if (nesting > 5 && ms < 4) ms = 4;
+        timer.nesting = nesting + 1;
+        timer.due = virtualNow() + ms;
+        timer.order = ++lastOrder;
+        return (timer.engine = setTimeout_.call(globalThis, timer.fire, ms));
+    };
+    const schedule = (fn, ms, args, repeat) => {
+        const run =
+            typeof fn === "function"
+                ? () => fn.apply(globalThis, args)
+                : () => indirectEval(String(fn));
+        const timer = { hurried: false };
+        timer.fire = () => {
+            unhurry(timer);
+            if (!repeat) forget(id);
+            nesting = timer.nesting;
+            try {
+                run();
+            } finally {
+                if (repeat && scheduled.has(id)) arm(timer, ms);
+                nesting = 0;
+            }
+        };
+        const id = arm(timer, ms);
+        scheduled.set(id, timer);
+        if (!repeat && ms <= 1000) timers.add(id);
         return id;
     };
-    globalThis.clearTimeout = function (id) {
-        timers.delete(id);
-        return clearTimeout_.call(globalThis, id);
+    globalThis.setTimeout = function (fn, ms, ...args) {
+        return schedule(fn, ms | 0, args, false);
+    };
+    globalThis.setInterval = function (fn, ms, ...args) {
+        return schedule(fn, ms | 0, args, true);
+    };
+    // Timeouts and intervals share one id pool, so either function clears either kind.
+    globalThis.clearTimeout = globalThis.clearInterval = function (id) {
+        id |= 0;
+        clearTimeout_.call(globalThis, forget(id)?.engine ?? id);
+    };
+    // Fires the timer due first, long ones and intervals included so none fires out of order;
+    // the first armed wins a tie, as in the engine. One at a time, so what it queues comes
+    // before the next. Answers false once the step would overrun the settle's `budget` (ms).
+    let advanced = 0;
+    const fastForward = (budget) => {
+        let next;
+        for (const timer of scheduled.values())
+            if (
+                !next ||
+                timer.due < next.due ||
+                (timer.due === next.due && timer.order < next.order)
+            )
+                next = timer;
+        const step = Math.max(0, Math.ceil(next.due - virtualNow()));
+        if (advanced + step > budget) {
+            advanced = budget;
+            return false;
+        }
+        advanced += step;
+        clockOffset += step;
+        clearTimeout_.call(globalThis, next.engine);
+        next.engine = setTimeout_.call(globalThis, next.fire, 0);
+        next.hurried = true;
+        hurried++;
+        return true;
     };
 
     // `JSON.stringify` answers `undefined` for a function, a Symbol or an `undefined` member and
@@ -226,17 +329,24 @@
     // The eval asking this can run ahead of tasks the page already queued, such as a form's
     // planned navigation, so idle counts only once a zero timer queued after them has run.
     // `fresh` starts a settle, so a probe left by an abandoned one cannot answer for it.
+    // A settle may advance the clock by up to `budget` ms in all, and only once the document
+    // has loaded; past that, short timers are waited out in real time.
     let probe = null;
-    const busy = (fresh) => {
-        if (fresh) probe = null;
-        const count = timers.size + requests;
-        if (count) {
+    const busy = (fresh, budget) => {
+        if (fresh) {
+            probe = null;
+            advanced = 0;
+        }
+        const count = timers.size + requests + hurried;
+        const advance = advanced < budget && document.readyState === "complete";
+        if (requests || hurried || (count && !advance)) {
             probe = null;
             return count;
         }
         if (probe?.done) {
             probe = null;
-            return 0;
+            if (count) fastForward(budget);
+            return count;
         }
         if (!probe) {
             const armed = (probe = { done: false });

@@ -100,7 +100,7 @@ async fn settled(what: &str, pending: impl Fn() -> bool) {
 async fn pages_open_at_once_keep_their_site_data_apart() {
     for preboot in [false, true] {
         let mock = site();
-        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot);
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot, true);
 
         let first = browser.new_page(URL).await.unwrap();
         store(&first, "1").await;
@@ -136,7 +136,7 @@ async fn pages_open_at_once_keep_their_site_data_apart() {
 async fn pages_of_a_context_share_their_site_data() {
     for preboot in [false, true] {
         let mock = site();
-        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot);
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot, true);
         let context = browser.new_context().await.unwrap();
 
         let first = context.new_page(URL).await.unwrap();
@@ -172,7 +172,7 @@ async fn pages_of_a_context_share_their_site_data() {
 async fn contexts_open_at_once_keep_their_site_data_apart() {
     for preboot in [false, true] {
         let mock = site();
-        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot);
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), preboot, true);
         let empty = stored_as("", None, None);
 
         let one = browser.new_context().await.unwrap();
@@ -210,7 +210,7 @@ async fn contexts_open_at_once_keep_their_site_data_apart() {
 #[tokio::test]
 async fn closing_a_context_closes_its_pages_and_drops_what_it_stored() {
     for preboot in [false, true] {
-        let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), preboot);
+        let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), preboot, true);
         let closed = async |page: &Page| match page.find("body", None).await {
             Err(EvalError::Other(message)) => message == CONTEXT_CLOSED,
             _ => false,
@@ -263,7 +263,7 @@ async fn an_iframe_of_another_site_keeps_to_the_cookies_of_its_context() {
         "<script>fetch('/seen', { headers: { 'x-document-cookie': document.cookie } })</script>",
     );
     mock.text(SEEN, "ok");
-    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
     let contexts = [
         browser.new_context().await.unwrap(),
         browser.new_context().await.unwrap(),
@@ -316,7 +316,7 @@ async fn a_shared_worker_keeps_to_the_site_data_of_its_context() {
         &headers,
         SHARED_WORKER_JS,
     );
-    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
     let cookie = || mock.last_request().header("cookie").map(str::to_owned);
 
     let context = browser.new_context().await.unwrap();
@@ -367,7 +367,7 @@ async fn heard(page: &Page, count: usize) -> Vec<String> {
 
 #[tokio::test]
 async fn storage_events_and_broadcasts_reach_only_the_pages_of_their_context() {
-    let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), false);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(site())), false, true);
     let context = browser.new_context().await.unwrap();
     let first = context.new_page(URL).await.unwrap();
     let same = context.new_page(URL).await.unwrap();
@@ -535,7 +535,7 @@ async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
     );
     mock.text("http://testserver/ping", "pong");
     mock.text("http://testserver/shared-ping", "pong");
-    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
     let pings = || {
         mock.requests()
             .iter()

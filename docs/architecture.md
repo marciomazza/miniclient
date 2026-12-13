@@ -23,8 +23,9 @@ Behavior diverges from other browsers where:
   give each context its own cookies, storage and HTTP cache, the input a headless page handles
   at once instead of at its next rendering opportunity, and a few fixes, each with a regression
   test;
-- `mini.js`, injected into every page, wraps `fetch`, `XMLHttpRequest` and `setTimeout` to
-  know when the page has settled;
+- `mini.js`, injected into every page, wraps `fetch`, `XMLHttpRequest` and the timers to know
+  when the page has settled, and the page's clocks to advance them to its short timers instead
+  of waiting them out;
 - every request goes to the fetch backend (httpx) or a `mounts` directory, never to Servo's
   own network stack.
 
