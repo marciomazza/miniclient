@@ -6,7 +6,7 @@
 mod devtools;
 pub(crate) mod document_collection;
 pub(crate) mod document_loader;
-mod mini_handlers;
+pub(crate) mod mini_handlers;
 mod script_mutation_observers;
 #[expect(unsafe_code)]
 pub(crate) mod script_thread;

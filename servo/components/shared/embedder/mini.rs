@@ -6,8 +6,11 @@
 //! same. An element is named by its WebDriver id, and refused as WebDriver refuses it. A command
 //! runs in the top-level browsing context only, never in a frame.
 
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::GenericSender;
+use servo_base::id::WebViewId;
 pub use webdriver::error::ErrorStatus;
 
 /// A value a script threw: the `name` and `message` it has as strings, and what `String(value)`
@@ -93,3 +96,20 @@ pub enum MiniScriptCommand {
         reply: GenericSender<Result<Result<(), Thrown>, ErrorStatus>>,
     },
 }
+
+/// What the mini script of a page reaches in the embedder, synchronously on the page's script
+/// thread. Each call names the page by its `WebViewId`.
+pub struct MiniHooks {
+    /// The page made progress the embedder may be waiting on.
+    pub notify: Box<dyn Fn(WebViewId) + Send + Sync>,
+    /// Calls the page's function `name` with JSON `args`, answering JSON, or the message of the
+    /// error the script's call throws.
+    pub call: Box<dyn Fn(WebViewId, &str, &str) -> Result<String, String> + Send + Sync>,
+    /// The names `call` takes for the page.
+    pub names: Box<dyn Fn(WebViewId) -> Vec<String> + Send + Sync>,
+}
+
+/// Installed once by the embedder, before its first page.
+/// shortcut: a process-wide hook reaches the embedder only while Servo runs in one process;
+/// with multiprocess on, script runs elsewhere and would need an `EmbedderMsg` instead.
+pub static MINI_HOOKS: OnceLock<MiniHooks> = OnceLock::new();

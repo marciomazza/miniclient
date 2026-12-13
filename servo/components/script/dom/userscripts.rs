@@ -20,6 +20,7 @@ pub(crate) fn load_script(head: &HTMLHeadElement) {
         let global_scope = win.as_global_scope();
         let mut realm = enter_auto_realm(cx, global_scope);
         let cx = &mut realm.current_realm();
+        crate::event_loop::mini_handlers::define_native(cx, global_scope);
 
         for user_script in userscripts {
             _ = global_scope.evaluate_js_on_global(

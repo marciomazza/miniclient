@@ -4,16 +4,21 @@
 
 use std::ffi::CStr;
 
-use embedder_traits::{MiniScriptCommand, Thrown};
+use embedder_traits::{MINI_HOOKS, MiniHooks, MiniScriptCommand, Thrown};
 use html5ever::local_name;
 use js::context::JSContext;
-use js::conversions::{ConversionResult, FromJSValConvertible};
-use js::jsval::UndefinedValue;
-use js::rust::HandleValue;
-use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException, JS_ParseJSON};
+use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
+use js::error::throw_type_error;
+use js::jsapi::{CallArgs, JSObject};
+use js::jsval::{JSVal, ObjectValue, UndefinedValue};
+use js::rust::wrappers2::{
+    JS_ClearPendingException, JS_GetPendingException, JS_NewPlainObject, JS_ParseJSON,
+};
+use js::rust::{HandleValue, MutableHandleValue};
 use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
-use script_bindings::js::JS_GetProperty;
-use servo_base::id::PipelineId;
+use script_bindings::js::{JS_DefineProperty, JS_GetProperty, PropertyFlags};
+use script_bindings::reflector::DomObject;
+use servo_base::id::{PipelineId, WebViewId};
 use servo_config::pref;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use stylo_atoms::Atom;
@@ -64,7 +69,7 @@ use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::types::{
     FocusEvent, HTMLFormElement, HTMLSelectElement, InputEvent, KeyboardEvent, MathMLElement,
-    MouseEvent, SVGElement, SubmitEvent,
+    MouseEvent, SVGElement, SubmitEvent, Window,
 };
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::webdriver_handlers::get_known_element;
@@ -544,4 +549,116 @@ fn dispatch_event(
     let event = event.map_err(|error| thrown(cx, window.upcast(), error))?;
     let _ = element.upcast::<EventTarget>().DispatchEvent(cx, &event);
     Ok(())
+}
+
+/// Gives the user scripts about to run the global `__miniNative`, with the embedder's
+/// `MINI_HOOKS` as `notify()`, `call(name, json)` and `names()`. mini's script takes it off the
+/// global before the page's own scripts run. On failure the global stays unset and no exception
+/// is left pending for the scripts.
+#[expect(unsafe_code)]
+pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
+    if MINI_HOOKS.get().is_none() {
+        return;
+    }
+    // SAFETY: `cx` is in the realm of `global`, where the object is created.
+    rooted!(&in(cx) let native = unsafe { JS_NewPlainObject(cx) });
+    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 3] = [
+        (c"notify", |cx| {
+            crate::native_raw_obj_fn!(cx, notify, c"notify", 0, 0)
+        }),
+        (c"call", |cx| {
+            crate::native_raw_obj_fn!(cx, call, c"call", 2, 0)
+        }),
+        (c"names", |cx| {
+            crate::native_raw_obj_fn!(cx, names, c"names", 0, 0)
+        }),
+    ];
+    // Each function is rooted before the next allocation, which may collect garbage.
+    let defined = !native.is_null() &&
+        functions.into_iter().all(|(name, new)| {
+            let function = new(cx);
+            rooted!(&in(cx) let value = ObjectValue(function));
+            JS_DefineProperty(
+                cx,
+                native.handle(),
+                name,
+                value.handle(),
+                PropertyFlags::empty(),
+            )
+        }) &&
+        {
+            rooted!(&in(cx) let value = ObjectValue(native.get()));
+            let flags = PropertyFlags::CONFIGURABLE | PropertyFlags::WRITABLE;
+            let global = global.reflector().get_jsobject();
+            JS_DefineProperty(cx, global, c"__miniNative", value.handle(), flags)
+        };
+    if !defined {
+        // SAFETY: Clearing is sound with or without an exception pending.
+        unsafe { JS_ClearPendingException(cx) };
+    }
+}
+
+/// The embedder's hooks and the page whose script runs in `global`, or none for a frame's
+/// document unless `frames`.
+fn hooks(global: &GlobalScope, frames: bool) -> Option<(&'static MiniHooks, WebViewId)> {
+    let top_level = global
+        .downcast::<Window>()
+        .is_some_and(Window::is_top_level);
+    if !(frames || top_level) {
+        return None;
+    }
+    Some((MINI_HOOKS.get()?, global.webview_id()?))
+}
+
+fn notify(_cx: &mut JSContext, args: CallArgs) -> bool {
+    let global = GlobalScope::current();
+    if let Some((hooks, page)) = global.and_then(|global| hooks(&global, true)) {
+        (hooks.notify)(page);
+    }
+    args.rval().set(UndefinedValue());
+    true
+}
+
+/// Rust functions serve the top-level document only, as a frame may be another site's.
+#[expect(unsafe_code)]
+fn call(cx: &mut JSContext, args: CallArgs) -> bool {
+    // SAFETY: the arguments and return value are rooted by the call.
+    let (name, json, rval) = unsafe {
+        (
+            HandleValue::from_raw(args.get(0)),
+            HandleValue::from_raw(args.get(1)),
+            MutableHandleValue::from_raw(args.rval()),
+        )
+    };
+    let Some(global) = GlobalScope::current() else {
+        throw_type_error(cx, c"mini's natives run in a window only");
+        return false;
+    };
+    let answer = match (hooks(&global, false), string(cx, name), string(cx, json)) {
+        (Some((hooks, page)), Some(name), Some(json)) => (hooks.call)(page, &name, &json),
+        (None, ..) => Err("this document has no Rust functions".into()),
+        _ => Err("a Rust call takes a name and JSON arguments".into()),
+    };
+    match answer {
+        Ok(answer) => {
+            answer.to_jsval(cx, rval);
+            true
+        },
+        Err(message) => {
+            throw_dom_exception(cx, &global, Error::Operation(Some(message)));
+            false
+        },
+    }
+}
+
+#[expect(unsafe_code)]
+fn names(cx: &mut JSContext, args: CallArgs) -> bool {
+    let global = GlobalScope::current();
+    let names = match global.and_then(|global| hooks(&global, false)) {
+        Some((hooks, page)) => (hooks.names)(page),
+        None => Vec::new(),
+    };
+    // SAFETY: the return value is rooted by the call.
+    names.to_jsval(cx, unsafe { MutableHandleValue::from_raw(args.rval()) });
+    true
 }
