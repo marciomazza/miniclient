@@ -1,7 +1,11 @@
 // mini's page-side helpers, injected into every document before the page's own scripts.
 (() => {
+    // mini's Servo patch defines the engine's hooks for this script only.
+    const native = globalThis.__miniNative;
+    delete globalThis.__miniNative;
     // Servo runs user scripts each time a <head> joins the document, as after `document.open()`.
     if (globalThis.__mini) return;
+    if (!native) throw new Error("mini.js: the engine defined no __miniNative hooks");
     const indirectEval = eval;
 
     // What a settle waits for: requests in flight, including the body read (htmx swaps after
@@ -11,17 +15,10 @@
     const clearTimeout_ = globalThis.clearTimeout;
     const timers = new Set();
     let requests = 0;
-    // The engine's waits on the page wake on this console message, which runtime.rs matches.
-    // Only an answer of "not yet" (`notYet`) arms it, so a page nobody waits on sends none.
-    // Bound now, so a page that deletes or replaces `console` cannot break the wake.
-    const debug = console.debug.bind(console);
+    // Wakes the engine's waits on the page. Only an answer of "not yet" (`notYet`) arms it, so a
+    // page nobody waits on sends none.
     let waiting = false;
-    const signal = () => {
-        // It runs within the page's fetch and timer callbacks, which must never see it throw.
-        try {
-            debug("__mini:progress");
-        } catch {}
-    };
+    const signal = native.notify;
     const notYet = (answer) => {
         waiting = true;
         return answer;
@@ -352,16 +349,12 @@
         return JSON.stringify(result);
     };
 
-    // Rust callables registered on the runtime, reached through a synchronous request the
-    // engine answers itself.
+    // Rust callables registered on the runtime, run synchronously on this page's script thread.
     const bindRust = (name) => {
-        globalThis[name] = (...args) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open("POST", "/__mini_rust/" + encodeURIComponent(name), false);
-            xhr.send(JSON.stringify(args));
-            return JSON.parse(xhr.responseText);
-        };
+        globalThis[name] = (...args) => JSON.parse(native.call(name, JSON.stringify(args)));
     };
+    // Before the document's own scripts, which may call them.
+    for (const name of native.names()) bindRust(name);
 
     // The eval asking this can run ahead of tasks the page already queued, such as a form's
     // planned navigation, so idle counts only once a zero timer queued after them has run.

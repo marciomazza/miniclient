@@ -4,9 +4,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
@@ -16,11 +17,12 @@ use keyboard_types::webdriver::{Event as KeysEvent, send_keys};
 use pyo3::Python;
 use servo::{
     DataThreads, ErrorStatus, EventLoopWaker, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    JSValue, JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MiniScriptCommand, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, RenderingContext,
-    Servo, ServoBuilder, SoftwareRenderingContext, Thrown, UrlRequest, UserContentManager,
-    UserScript, WebDriverCommandMsg, WebDriverScriptCommand, WebResourceLoad, WebResourceResponse,
-    WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
+    JSValue, JavaScriptEvaluationError, KeyboardEvent, LoadStatus, MINI_HOOKS, MiniHooks,
+    MiniScriptCommand, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    NavigationRequest, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, Thrown,
+    UrlRequest, UserContentManager, UserScript, WebDriverCommandMsg, WebDriverScriptCommand,
+    WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
+    WebViewPoint,
 };
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::BrowsingContextId;
@@ -77,10 +79,6 @@ pub fn blank_url() -> Url {
 
 const BLANK_HTML: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
 const MINI_JS: &str = include_str!("mini.js");
-/// What `mini.js` logs with `console.debug` to wake the engine's waits on the page; the two
-/// spellings must match.
-const PROGRESS_MESSAGE: &str = "__mini:progress";
-const RUST_CALL_PATH: &str = "/__mini_rust/";
 /// A page that never settles fails the eval instead of hanging the test suite.
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a settle holds the page's clock, with work left, before it logs why.
@@ -333,6 +331,7 @@ fn run_engine(mut rx: mpsc::UnboundedReceiver<Command>) {
         tasks.shutdown().await;
         // Dropping the last `Servo` handle shuts it down, waiting for its threads.
         engine.views.borrow_mut().clear();
+        page_hooks().clear();
         engine.contexts.borrow_mut().clear();
         drop(engine);
         ENGINE.with(|cell| cell.borrow_mut().take());
@@ -412,6 +411,7 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         .event_loop_waker(Box::new(waker))
         .build();
     forward_panics_to_servo(&servo);
+    install_hooks();
     let user_content = Rc::new(UserContentManager::new(&servo));
     user_content.add_script(Rc::new(UserScript::new(MINI_JS.into(), None)));
     Rc::new(Engine {
@@ -433,8 +433,8 @@ fn forward_panics_to_servo(servo: &Servo) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
-        // A panic Servo catches and recovers from is no crash.
-        if !servo::should_panic_hook_suppress_termination() {
+        // A panic Servo, or a Rust function's call, catches and recovers from is no crash.
+        if !servo::should_panic_hook_suppress_termination() && !CALLING.get() {
             log::error!("{}", info.payload_as_str().unwrap_or("Box<dyn Any>"));
         }
     }));
@@ -659,9 +659,8 @@ async fn handle(command: Command) {
         } => {
             let outcome = async {
                 let view = view(id)?;
-                view.delegate
-                    .rust_functions
-                    .borrow_mut()
+                (view.delegate.hooks.functions.lock())
+                    .expect("no panic while the functions are touched")
                     .insert(name.clone(), callable);
                 view.unless_gone(view.eval(bind_rust_js(&name), Wait::None))
                     .await
@@ -691,6 +690,7 @@ async fn handle(command: Command) {
 /// closes it in Servo.
 fn remove_view(id: ViewId) {
     if let Some(view) = engine().views.borrow_mut().remove(&id) {
+        page_hooks().remove(&view.webview.id());
         view.delegate.closed.send_replace(true);
     }
 }
@@ -758,7 +758,6 @@ async fn open_view(
         window_rendering: window.as_ref().map(|window| window.rendering.clone()),
         mounts,
         backend,
-        rust_functions: RefCell::default(),
         boot_load_pending: Cell::new(url.is_none()),
         loads_completed: Cell::new(0),
         backend_loads: Cell::new(0),
@@ -767,7 +766,7 @@ async fn open_view(
         navigation_error: RefCell::default(),
         next_request: Cell::new(0),
         inputs_handled: RefCell::default(),
-        progress: watch::Sender::new(()),
+        hooks: Arc::default(),
         closed: watch::Sender::new(false),
         crashed: watch::Sender::new(None),
     });
@@ -781,6 +780,8 @@ async fn open_view(
         builder = builder.hidpi_scale_factor(euclid::Scale::new(window.scale));
     }
     let webview = builder.build();
+    // Before the engine thread answers the first load, so its document finds the hooks.
+    page_hooks().insert(webview.id(), delegate.hooks.clone());
     if window.is_some() {
         webview.show();
     }
@@ -832,7 +833,7 @@ impl View {
         mut ready: impl AsyncFnMut() -> Result<Option<T>, EvalError>,
     ) -> Result<T, EvalError> {
         let deadline = tokio::time::Instant::now() + TIMEOUT;
-        let mut progressed = self.delegate.progress.subscribe();
+        let mut progressed = self.delegate.hooks.progress.subscribe();
         loop {
             // Before asking, so progress made while `ready` awaits is not missed.
             progressed.mark_unchanged();
@@ -1408,8 +1409,77 @@ impl View {
     }
 }
 
-/// Answers every load of its `WebView` -- the blank boot page, Rust calls, resource mounts and
-/// the fetch backend, in that order -- and counts document loads, which a settle waits on.
+/// What a page's `mini.js` reaches through `MINI_HOOKS`, on the page's own script thread.
+#[derive(Default)]
+struct PageHooks {
+    /// Signalled by whatever a [`View::wait_until`] may be waiting for: a load status, a handled
+    /// input, the backend answering its last request, the page saying it went idle, settled an
+    /// eval's promise or ran mini's script.
+    progress: watch::Sender<()>,
+    /// The Rust functions each document of the page gets as globals.
+    functions: Mutex<HashMap<String, Arc<RustCallable>>>,
+}
+
+/// The hooks of each open page.
+fn page_hooks() -> std::sync::MutexGuard<'static, HashMap<WebViewId, Arc<PageHooks>>> {
+    static PAGE_HOOKS: LazyLock<Mutex<HashMap<WebViewId, Arc<PageHooks>>>> =
+        LazyLock::new(Mutex::default);
+    PAGE_HOOKS
+        .lock()
+        .expect("no panic while the page hooks are touched")
+}
+
+fn hooks_of(page: WebViewId) -> Option<Arc<PageHooks>> {
+    page_hooks().get(&page).cloned()
+}
+
+thread_local! {
+    /// Set while a Rust function runs, whose panic fails only the page's call.
+    static CALLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A Rust function runs on the calling page's script thread, so a slow one holds that page only.
+fn install_hooks() {
+    MINI_HOOKS.get_or_init(|| MiniHooks {
+        notify: Box::new(|page| {
+            if let Some(hooks) = hooks_of(page) {
+                hooks.progress.send_replace(());
+            }
+        }),
+        call: Box::new(|page, name, args| {
+            let callable = hooks_of(page).and_then(|hooks| {
+                let functions = hooks.functions.lock();
+                (functions.expect("no panic while the functions are touched"))
+                    .get(name)
+                    .cloned()
+            });
+            let callable = callable.ok_or_else(|| format!("no Rust function {name}"))?;
+            let args = serde_json::from_str(args).unwrap_or_default();
+            CALLING.set(true);
+            let answer = std::panic::catch_unwind(AssertUnwindSafe(|| callable(args)));
+            CALLING.set(false);
+            answer.map(|answer| answer.to_string()).map_err(|panic| {
+                let message = (panic.downcast_ref::<&str>().copied())
+                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+                format!(
+                    "Rust function {name} panicked: {}",
+                    message.unwrap_or("Box<dyn Any>")
+                )
+            })
+        }),
+        names: Box::new(|page| {
+            let Some(hooks) = hooks_of(page) else {
+                return Vec::new();
+            };
+            let functions = hooks.functions.lock();
+            let functions = functions.expect("no panic while the functions are touched");
+            functions.keys().cloned().collect()
+        }),
+    });
+}
+
+/// Answers every load of its `WebView` -- the blank boot page, resource mounts and the fetch
+/// backend, in that order -- and counts document loads, which a settle waits on.
 struct Delegate {
     /// Itself, for the fetch tasks that outlive a `load_web_resource` call.
     me: Weak<Delegate>,
@@ -1417,7 +1487,6 @@ struct Delegate {
     window_rendering: Option<Rc<dyn RenderingContext>>,
     mounts: HashMap<String, PathBuf>,
     backend: Option<Backend>,
-    rust_functions: RefCell<HashMap<String, Arc<RustCallable>>>,
     boot_load_pending: Cell<bool>,
     loads_completed: Cell<u64>,
     loads_expected: Cell<u64>,
@@ -1428,10 +1497,7 @@ struct Delegate {
     next_request: Cell<u64>,
     /// Input events Servo has finished with, until the action that sent them takes them back.
     inputs_handled: RefCell<HashSet<InputEventId>>,
-    /// Signalled by whatever a [`View::wait_until`] may be waiting for: a load status, a handled
-    /// input, the backend answering its last request, the page saying it went idle, settled an
-    /// eval's promise or ran mini's script.
-    progress: watch::Sender<()>,
+    hooks: Arc<PageHooks>,
     /// Wakes the page's fetches in flight when it closes, so none outlives it.
     closed: watch::Sender<bool>,
     /// Why the page's script thread panicked, once it has.
@@ -1458,20 +1524,6 @@ impl WebViewDelegate for Delegate {
         if self.boot_load_pending.get() && request.is_for_main_frame && url.as_str() == BLANK_URL {
             self.boot_load_pending.set(false);
             return respond(load, &url, Reply::ok("text/html", BLANK_HTML));
-        }
-        if let Some(name) = url.path().strip_prefix(RUST_CALL_PATH) {
-            let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
-            let callable = self.rust_functions.borrow().get(name.as_ref()).cloned();
-            let args: Vec<serde_json::Value> = request
-                .body
-                .as_deref()
-                .and_then(|body| serde_json::from_slice(body).ok())
-                .unwrap_or_default();
-            let Some(callable) = callable else {
-                return respond(load, &url, Reply::status(404));
-            };
-            let result = callable(args).to_string();
-            return respond(load, &url, Reply::ok("application/json", result));
         }
         if let Some(reply) = mounted(&self.mounts, &url) {
             return respond(load, &url, reply);
@@ -1536,7 +1588,7 @@ impl WebViewDelegate for Delegate {
                 delegate.backend_loads.set(left);
                 // A settle holds its clock still while any is pending.
                 if left == 0 {
-                    delegate.progress.send_replace(());
+                    delegate.hooks.progress.send_replace(());
                 }
             }
         });
@@ -1548,21 +1600,10 @@ impl WebViewDelegate for Delegate {
         request.allow();
     }
 
-    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        self.progress.send_replace(());
-        if status != LoadStatus::Complete {
-            return;
-        }
-        self.loads_completed.set(self.loads_completed.get() + 1);
-        // A new document starts without the Rust functions the old one had bound.
-        let names: Vec<String> = self.rust_functions.borrow().keys().cloned().collect();
-        if !names.is_empty() {
-            let script = names
-                .iter()
-                .map(|name| bind_rust_js(name))
-                .collect::<Vec<_>>()
-                .join(";");
-            evaluate_javascript(&webview, &script, |_| {});
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        self.hooks.progress.send_replace(());
+        if status == LoadStatus::Complete {
+            self.loads_completed.set(self.loads_completed.get() + 1);
         }
     }
 
@@ -1573,7 +1614,7 @@ impl WebViewDelegate for Delegate {
         _result: InputEventResult,
     ) {
         self.inputs_handled.borrow_mut().insert(id);
-        self.progress.send_replace(());
+        self.hooks.progress.send_replace(());
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
@@ -1586,10 +1627,6 @@ impl WebViewDelegate for Delegate {
         level: servo::ConsoleLogLevel,
         message: String,
     ) {
-        if is_progress(&message) {
-            self.progress.send_replace(());
-            return;
-        }
         if matches!(
             level,
             servo::ConsoleLogLevel::Error | servo::ConsoleLogLevel::Warn
@@ -1597,13 +1634,6 @@ impl WebViewDelegate for Delegate {
             eprintln!("[console.{level:?}] {message}");
         }
     }
-}
-
-/// Servo puts the label of the page's open `console.group`, as `[label]`, before a message.
-fn is_progress(message: &str) -> bool {
-    message
-        .strip_suffix(PROGRESS_MESSAGE)
-        .is_some_and(|group| group.is_empty() || group.starts_with('[') && group.ends_with(']'))
 }
 
 impl Delegate {

@@ -919,13 +919,34 @@ async fn a_settle_on_an_idle_page_waits_on_no_timer() {
     assert_wakes(&page, async || settle(&page, "0").await).await;
 }
 
-/// Servo puts the label of an open group before each console message, the wake's included.
+/// A page's console messages, even ones spelled like mini's own, never wake a wait: one on a
+/// promise asks the page only on its rechecks, each of which calls `Map.prototype.has` once.
 #[tokio::test]
-async fn a_settle_wakes_inside_an_open_console_group() {
+async fn console_messages_wake_no_wait() {
     let mock = MockFetchBackend::new();
     let page = blank_page(&mock).await;
-    arun_async(&page, "console.group('x')").await;
-    assert_wakes(&page, async || settle(&page, "0").await).await;
+    arun_async(
+        &page,
+        r#"globalThis.asked = 0;
+        const has = Map.prototype.has;
+        Map.prototype.has = function (key) {
+            asked++;
+            return has.call(this, key);
+        };
+        // A loop of tasks, unlike timers, which mini wakes on.
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+            for (let i = 0; i < 100; i++) console.debug("__mini:progress");
+            port2.postMessage(0);
+        };
+        port2.postMessage(0);"#,
+    )
+    .await;
+
+    arun_async(&page, "new Promise((resolve) => setTimeout(resolve, 500))").await;
+
+    let asked: i64 = aeval_async(&page, "asked").await;
+    assert!(asked < 40, "the page was asked {asked} times in 500 ms");
 }
 
 #[tokio::test]

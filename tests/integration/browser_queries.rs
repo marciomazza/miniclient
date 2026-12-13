@@ -2,14 +2,15 @@
 //! and global-scope semantics -- driven directly by `tokio::test`, no pyo3/Python involved.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common;
 
-use _miniclient::browser::Page;
+use _miniclient::browser::{Browser, Page};
 use _miniclient::runtime::{EvalError, Wait};
-use common::fetch_mock::{MockFetchBackend, blank_page, open};
+use common::fetch_mock::{BLANK_URL, MockFetchBackend, blank_page, open};
 use common::{decode_outcome, js_error};
 
 /// A fresh `Page` showing a document that holds `html`.
@@ -312,10 +313,10 @@ async fn find_in_a_document_without_a_root_matches_nothing() {
     assert!(page.find_all("p", Some("hi")).await.unwrap().is_empty());
 }
 
-/// The engine thread answers the request behind a registered function, so a query must not hold
-/// it while the page answers.
+/// A registered function runs on the page's own script thread, so a query to that page answers
+/// once the call returns.
 #[tokio::test]
-async fn query_answers_while_the_page_calls_a_rust_function() {
+async fn a_query_to_a_page_answers_once_its_rust_calls_return() {
     let page = page_with("<p>hi</p>").await;
     let nap = |_| {
         std::thread::sleep(Duration::from_millis(10));
@@ -335,6 +336,175 @@ async fn query_answers_while_the_page_calls_a_rust_function() {
 
     calls.unwrap();
     assert!(found.unwrap().is_some());
+}
+
+/// How long a query to `other` takes while `slow` is inside a Rust function that sleeps 2 s.
+async fn query_during_a_slow_rust_call(slow: &Page, other: &Page) -> Duration {
+    let (entered, inside) = std::sync::mpsc::channel();
+    let nap = move |_| {
+        entered.send(()).ok();
+        std::thread::sleep(Duration::from_secs(2));
+        serde_json::Value::Null
+    };
+    slow.register_rust_function("nap".into(), Arc::new(nap))
+        .await
+        .unwrap();
+
+    let napping = slow.eval("nap()".into(), Wait::None);
+    let query = async {
+        tokio::task::spawn_blocking(move || inside.recv().unwrap())
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert!(other.find("body", None).await.unwrap().is_some());
+        started.elapsed()
+    };
+    let (napped, took) = tokio::join!(napping, query);
+    napped.unwrap();
+    took
+}
+
+#[tokio::test]
+async fn a_slow_rust_function_holds_only_its_own_page() {
+    let mock = MockFetchBackend::new();
+    let slow = blank_page(&mock).await;
+    let other = blank_page(&mock).await;
+    let took = query_during_a_slow_rust_call(&slow, &other).await;
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_slow_rust_function_holds_only_its_own_page_within_a_context() {
+    let mock = MockFetchBackend::new();
+    mock.html(BLANK_URL, "");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
+    let context = browser.new_context().await.unwrap();
+    let slow = context.new_page(BLANK_URL).await.unwrap();
+    let other = context.new_page(BLANK_URL).await.unwrap();
+    let took = query_during_a_slow_rust_call(&slow, &other).await;
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_panicking_rust_function_fails_only_its_call() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    let other = blank_page(&mock).await;
+    let boom = |_| -> serde_json::Value { panic!("boom") };
+    page.register_rust_function("boom".into(), Arc::new(boom))
+        .await
+        .unwrap();
+
+    let (name, message, _) = js_error(page.eval("boom()".into(), Wait::None).await);
+
+    let expected = ("OperationError", "Rust function boom panicked: boom");
+    assert_eq!((name.as_str(), message.as_str()), expected);
+    // An exception, not an uncatchable error that would end the page's script.
+    let js = "try { boom(); 'returned' } catch (error) { error.name }";
+    let caught: String = decode_outcome(page.eval(js.into(), Wait::None).await);
+    assert_eq!(caught, "OperationError");
+    for page in [&page, &other] {
+        let two: i64 = decode_outcome(page.eval("1 + 1".into(), Wait::None).await);
+        assert_eq!(two, 2);
+    }
+}
+
+/// A frame, which may be another site's, gets no Rust functions. Servo runs mini's script only in
+/// a frame of another site, which still reaches the engine's wake.
+#[tokio::test]
+async fn a_frame_gets_no_rust_functions() {
+    // Not localhost, a secure context, whose frames could fetch no `http://` URL.
+    const TOP: &str = "http://app.example.com";
+    let mock = MockFetchBackend::new();
+    let frame = "<script>onload = () => fetch('seen?' + [typeof host, typeof __mini])</script>";
+    for origin in [TOP, "http://other.test"] {
+        mock.html(&format!("{origin}/frame"), frame);
+        mock.text(&format!("{origin}/seen"), "");
+    }
+    let frames = r#"<iframe src="/frame"></iframe><iframe src="http://other.test/frame"></iframe>"#;
+    mock.html(&format!("{TOP}/"), frames);
+    mock.html(&format!("{TOP}/blank"), "");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
+    let page = browser.new_page(&format!("{TOP}/blank")).await.unwrap();
+    let answer = |_| serde_json::json!(1);
+    page.register_rust_function("host".into(), Arc::new(answer))
+        .await
+        .unwrap();
+
+    page.goto(&format!("{TOP}/")).await.unwrap();
+
+    let seen = || -> Vec<String> {
+        let requests = mock.requests().into_iter().map(|request| request.url);
+        let mut seen: Vec<String> = requests.filter(|url| url.contains("/seen?")).collect();
+        seen.sort();
+        seen
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while seen().len() < 2 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let expected = [
+        "http://app.example.com/seen?undefined,undefined",
+        "http://other.test/seen?undefined,object",
+    ];
+    assert_eq!(seen(), expected);
+    let top: String = decode_outcome(page.eval("typeof host".into(), Wait::None).await);
+    assert_eq!(top, "function");
+}
+
+#[tokio::test]
+async fn a_rust_function_reaches_a_new_documents_own_scripts() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    let answer = |args: Vec<serde_json::Value>| serde_json::json!(["host", args]);
+    page.register_rust_function("host".into(), Arc::new(answer))
+        .await
+        .unwrap();
+
+    open(
+        &page,
+        &mock,
+        r#"<script>document.title = JSON.stringify(host(1))</script>
+        <script>addEventListener("DOMContentLoaded", () => document.title += host(2)[1])</script>"#,
+    )
+    .await;
+
+    let title: String = decode_outcome(page.eval("document.title".into(), Wait::None).await);
+    assert_eq!(title, r#"["host",[1]]2"#);
+}
+
+#[tokio::test]
+async fn a_rust_function_works_on_about_blank() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    let answer = |_| serde_json::json!("hi");
+    page.register_rust_function("host".into(), Arc::new(answer))
+        .await
+        .unwrap();
+
+    page.goto("about:blank").await.unwrap();
+
+    let url = page.url().await.unwrap();
+    let said: String = decode_outcome(page.eval("host()".into(), Wait::None).await);
+    assert_eq!((url.as_str(), said.as_str()), ("about:blank", "hi"));
+}
+
+#[tokio::test]
+async fn a_rust_call_makes_no_request() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    let answer = |_| serde_json::json!(1);
+    page.register_rust_function("host".into(), Arc::new(answer))
+        .await
+        .unwrap();
+
+    for url in ["about:blank", "data:text/html,<p>hi</p>"] {
+        page.goto(url).await.unwrap();
+        let one: i64 = decode_outcome(page.eval("host()".into(), Wait::None).await);
+        assert_eq!(one, 1, "{url}");
+    }
+
+    assert!(mock.requests().is_empty(), "{:?}", mock.requests());
 }
 
 #[tokio::test]

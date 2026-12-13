@@ -44,9 +44,11 @@ app too. Prefer spec-correct behavior over the minimum needed to turn mini's own
   `Browser` is alone in its context. A context stays open until closed, or until its `Context`
   and its pages are gone.
 - `src/mini.js` is injected into every page as a user script, with what `eval()` runs through
-  and the fetch, XHR and timer wrappers settle counts.
+  and the fetch, XHR and timer wrappers settle counts. It reaches the engine through
+  `MINI_HOOKS` (`servo/components/shared/embedder/mini.rs`), called on the page's script
+  thread: the wake of a wait on the page, and the Rust functions registered on it.
 - **Network**: each `WebView`'s `Delegate` (`src/runtime.rs`) answers every load, in order: the
-  blank boot page, the `/__mini_rust/` calls, the `mounts`, then the fetch backend at Servo's
+  blank boot page, the `mounts`, then the fetch backend at Servo's
   HTTP layer, so Servo still applies redirects, CORS, cookies and Referer. Servo never opens a
   socket: without a backend the request fails. The Python fetch backend is `httpx`.
 - **htmx** runs in the page like any other script.
@@ -81,9 +83,9 @@ JavaScript to the page; a method reaches it in one of three ways:
 - JavaScript sent with `runtime::Handle::send_eval(source, Wait)`: the public `eval()` of a
   page or an element, with `Wait::Promise`.
 
-The runtime itself sends two more scripts: the probe of `__mini.busy`, with which every method
-that changes the page waits for it to settle, and the binding of each registered Rust function
-in a new document. A test in `src/browser.rs` fails when a method sends any other.
+The runtime itself sends one more script: the probe of `__mini.busy`, with which every method
+that changes the page waits for it to settle. A test in `src/browser.rs` fails when a method
+sends any other.
 
 For naming and quoting conventions in these JS eval strings, see
 [docs/coding-standards.md](docs/coding-standards.md).

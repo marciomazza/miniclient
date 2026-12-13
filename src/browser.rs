@@ -330,6 +330,9 @@ impl Page {
     }
 
     /// Binds the global `name` to `callable`, in this document and every one that replaces it.
+    /// A call runs on the page's script thread, holding that page, and no other, until it returns.
+    /// One that panics throws an `OperationError` with the panic's message to the calling script.
+    /// A frame's document gets none of these globals.
     pub async fn register_rust_function(
         &self,
         name: String,
@@ -656,9 +659,7 @@ mod tests {
     /// The settle probe. Wrappers injected into the page count its requests and timers, which
     /// Servo's fetch, XHR and timer code would have to be patched to count in Rust.
     const PROBE: &str = "(blocked) => globalThis.__mini ? __mini.busy(";
-    /// The binding of a registered Rust function, which gives each new document a global.
-    const BIND: &str = "__mini.bindRust(";
-    /// That binding at registration, which goes through the eval.
+    /// The binding of a registered Rust function at registration, which goes through the eval.
     const BIND_NOW: &str = r#"globalThis.__mini ? __mini.run("__mini.bindRust("#;
 
     /// Awaits `call`, failing unless the scripts it sent the page start with each of `expected`
@@ -720,7 +721,7 @@ mod tests {
         let callable = Arc::new(|_| serde_json::Value::Null);
         let bound = page.register_rust_function("host".into(), callable);
         sending(on("Page::register_rust_function"), &[BIND_NOW], bound).await;
-        sending(on("Page::goto"), &[PROBE, BIND], page.goto("/next")).await;
+        sending(on("Page::goto"), &[PROBE], page.goto("/next")).await;
         let url = sending(on("Page::url"), &[], page.url()).await;
         assert_eq!(url, "http://localhost/next");
         let html_js = r#"document.body.innerHTML = '<p id="p">a</p><button>go</button>' +

@@ -45,6 +45,6 @@ const RECORD_JS: &str = r#"function (value) {
 ## Writing JS eval strings
 
 Page and element methods run as commands in Servo: only `eval()` sends JavaScript to the page,
-besides the two scripts of the runtime itself (see "DOM interaction" in `AGENTS.md`). Name a
+besides the runtime's own settle probe (see "DOM interaction" in `AGENTS.md`). Name a
 variable or constant holding a JS code string `js`, or with a `_js` suffix (e.g. `element_js`,
 `RECORD_JS`).
