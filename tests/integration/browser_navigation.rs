@@ -362,7 +362,10 @@ async fn request_submit_text_plain_sends_the_selected_filename() {
 #[tokio::test]
 async fn click_awaits_a_plain_fetch_settle() {
     let mock = MockFetchBackend::new();
-    mock.text("http://localhost/data", "done");
+    mock.text("http://localhost/data", "done").delay(
+        "http://localhost/data",
+        std::time::Duration::from_millis(50),
+    );
     let page = blank_page(&mock).await;
     open(
         &page,
@@ -380,6 +383,34 @@ async fn click_awaits_a_plain_fetch_settle() {
 
     let btn = page.find("#btn", None).await.unwrap().unwrap();
     btn.click().await.unwrap();
+    let out = page.find("#out", None).await.unwrap().unwrap();
+    assert_eq!(out.text().await.unwrap(), "done");
+}
+
+#[tokio::test]
+async fn type_awaits_a_plain_fetch_settle() {
+    let mock = MockFetchBackend::new();
+    mock.text("http://localhost/data", "done").delay(
+        "http://localhost/data",
+        std::time::Duration::from_millis(50),
+    );
+    let page = blank_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        r#"<input id="q">
+           <div id="out"></div>
+           <script>
+               document.getElementById("q").addEventListener("keyup", async () => {
+                   const res = await fetch("/data");
+                   document.getElementById("out").textContent = await res.text();
+               });
+           </script>"#,
+    )
+    .await;
+
+    let q = page.find("#q", None).await.unwrap().unwrap();
+    q.r#type("x").await.unwrap();
     let out = page.find("#out", None).await.unwrap().unwrap();
     assert_eq!(out.text().await.unwrap(), "done");
 }
