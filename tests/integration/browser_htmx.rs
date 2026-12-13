@@ -216,3 +216,36 @@ async fn hx_live_binds_an_element_swapped_in_out_of_band() {
         .unwrap();
     assert_eq!(span.text().await.unwrap(), "live");
 }
+
+#[tokio::test]
+async fn fill_survives_a_swap_its_focus_starts() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/fragment", "<input id='new' autofocus>");
+    let page = htmx_page(&mock).await;
+    open(
+        &page,
+        &mock,
+        &format!(
+            "{HTMX_SCRIPT_TAG}\
+         <form hx-delete='/fragment' hx-target='this' hx-trigger='change'>\
+         <input id='first'><textarea id='second'></textarea></form>"
+        ),
+    )
+    .await;
+
+    let first = page.find("#first", None).await.unwrap().unwrap();
+    first.r#type("A").await.unwrap();
+    // Focusing the second control fires the first one's change, whose swap replaces both.
+    let second = page.find("#second", None).await.unwrap().unwrap();
+    second.fill("text").await.unwrap();
+
+    // The text never lands on the control that took the focus.
+    let new = page.find("#new", None).await.unwrap().unwrap();
+    assert_eq!(new.eval("this.value").await.unwrap(), Some("\"\"".into()));
+    let deletes = mock
+        .requests()
+        .iter()
+        .filter(|r| r.method == "DELETE")
+        .count();
+    assert_eq!(deletes, 1);
+}

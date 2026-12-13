@@ -281,10 +281,20 @@ class CrossCheck:
         self._reset_capture()
         await self._page.evaluate("window.__htmxSettled = false;")
         await el.fill(value)
-        # mini's fill ends with a blur, which fires change; Playwright's leaves the focus.
+        # XXX Playwright's fill focuses and writes in one task, so a request the focus starts
+        # carries the new value; mini types after the focus, as a user does, and waits that
+        # request out first. Its swap may take the element, and mini's fill ends with a blur.
         locator = self._page.locator(selector)
-        await locator.fill(value)
-        await locator.blur()
+        await self._page.evaluate("window.__htmxWillRequest = false;")
+        await locator.focus()
+        if await self._page.evaluate("window.__htmxWillRequest"):
+            await self._page.wait_for_function("() => window.__htmxSettled", timeout=5000)
+        if await locator.count():
+            await self._page.evaluate("window.__htmxSettled = window.__htmxWillRequest = false;")
+            await locator.fill(value)
+            await locator.blur()
+            # With no request of its own, the blur leaves nothing to wait for.
+            await self._page.evaluate("window.__htmxSettled ||= !window.__htmxWillRequest;")
         await self._assert_after_interaction()
 
     async def type(self, selector: str, value: str) -> None:

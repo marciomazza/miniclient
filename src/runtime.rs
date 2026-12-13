@@ -1216,13 +1216,6 @@ impl View {
         .await
     }
 
-    /// Fails if the element with WebDriver id `element` is no longer in the page's document.
-    async fn expect_attached(&self, element: &str) -> Result<(), EvalError> {
-        self.attribute(element.into(), String::new())
-            .await
-            .map(drop)
-    }
-
     /// Delivers `action` to the element with WebDriver id `element`, its input events straight
     /// to it without hit testing, and waits for the page to settle. Answers the values
     /// `Action::SelectOptions` selected, and nothing for any other action.
@@ -1277,10 +1270,17 @@ impl View {
                     })
                     .await?
                     .map_err(refused)?;
+                // XXX Unlike Playwright's fill, which focuses and writes in one task, the typing
+                // is user input in tasks of its own: a request the focus starts leaves without
+                // the new value, as it does when a user types in a browser.
                 self.settle().await?;
-                if typing {
-                    // The settle may have taken the element away.
-                    self.expect_attached(&element).await?;
+                // The focus may start a swap that replaces the element, where a browser has
+                // typed by then: nothing is left to fill, and what took the focus is not it.
+                let replaced = match self.attribute(element.clone(), String::new()).await {
+                    Err(EvalError::Js(_)) => true,
+                    attached => attached.map(|_| false)?,
+                };
+                if typing && !replaced {
                     let events = match value.is_empty() {
                         true => keys(DELETE_KEY),
                         false => vec![InputEvent::Ime(ImeEvent::Commit(value))],
