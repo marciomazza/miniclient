@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from hypothesis import HealthCheck, Verbosity, given, settings, strategies as st
 from playwright.async_api import Page
@@ -31,6 +33,8 @@ async def test_form_stateful(page: Page, data, form_strategy, mode):
     try:
         await cc.goto("/")
         ids = form.ids_by_interaction
+        swaps_on_change = re.search(r"hx-trigger='[^']*change", form.html) is not None
+        typed = False
 
         n_steps = data.draw(st.integers(0, 5))
         for _ in range(n_steps):
@@ -40,14 +44,20 @@ async def test_form_stateful(page: Page, data, form_strategy, mode):
                     existing = [eid for eid in ids[k] if cc.has_element(f"#{eid}")]
                     if existing:
                         available[k] = existing
+            # The mousedown of a click commits what was typed, and the swap that change
+            # brings races the mouseup for the submit button, in Chromium as well.
+            if typed and swaps_on_change:
+                available.pop("submit", None)
             if not available:
                 break
             kind = data.draw(st.sampled_from(list(available.keys())))
             el_id = data.draw(st.sampled_from(available[kind]))
             selector = f"#{el_id}"
+            typed = False
             if kind == "fill":
                 text = data.draw(st_some_text_maybe_empty)
                 if data.draw(st.booleans()):
+                    typed = True
                     await cc.type(selector, text)
                 else:
                     await cc.fill(selector, text)
