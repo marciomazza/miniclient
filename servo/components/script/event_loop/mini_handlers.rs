@@ -80,7 +80,7 @@ use crate::dom::types::{
     MathMLElement, MouseEvent, SVGElement, SubmitEvent, Window,
 };
 use crate::event_loop::document_collection::DocumentCollection;
-use crate::event_loop::script_thread::with_script_thread;
+use crate::event_loop::script_thread::{ScriptThread, with_script_thread};
 use crate::event_loop::webdriver_handlers::get_known_element;
 use crate::realms::enter_auto_realm;
 
@@ -570,7 +570,7 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
     }
     // SAFETY: `cx` is in the realm of `global`, where the object is created.
     rooted!(&in(cx) let native = unsafe { JS_NewPlainObject(cx) });
-    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 5] = [
+    let functions: [(&CStr, fn(&mut JSContext) -> *mut JSObject); 6] = [
         (c"notify", |cx| {
             crate::native_raw_obj_fn!(cx, notify, c"notify", 0, 0)
         }),
@@ -582,6 +582,9 @@ pub(crate) fn define_native(cx: &mut JSContext, global: &GlobalScope) {
         }),
         (c"animations", |cx| {
             crate::native_raw_obj_fn!(cx, animations, c"animations", 1, 0)
+        }),
+        (c"timers", |cx| {
+            crate::native_raw_obj_fn!(cx, timers, c"timers", 1, 0)
         }),
         (c"advanceClock", |cx| {
             crate::native_raw_obj_fn!(cx, advance_clock, c"advanceClock", 2, 0)
@@ -760,6 +763,52 @@ fn animations(cx: &mut JSContext, args: CallArgs) -> bool {
     true
 }
 
+/// Answers `[held, next, hurried]` for the calling document's JS timers, in ms like `short`: its
+/// timeouts of at most `short`, the time until its first timer is due or -1, and how many timers
+/// a clock advance made due are yet to run. A frame's timers follow the clock without weighing in.
+#[expect(unsafe_code)]
+fn timers(cx: &mut JSContext, args: CallArgs) -> bool {
+    // SAFETY: the argument and return value are rooted by the call.
+    let (short, rval) = unsafe {
+        (
+            HandleValue::from_raw(args.get(0)),
+            MutableHandleValue::from_raw(args.rval()),
+        )
+    };
+    let Some(window) = calling_window() else {
+        return not_in_a_window(cx);
+    };
+    let short = if short.is_number() {
+        short.to_number()
+    } else {
+        0.
+    };
+    let short = std::time::Duration::try_from_secs_f64(short.max(0.) / 1000.)
+        .unwrap_or(std::time::Duration::MAX);
+    let (held, next, hurried) = window.with_timers(|timers| timers.mini_summary(short));
+    let next = next.map_or(-1., |next| next.as_secs_f64() * 1000.);
+    vec![held as f64, next, hurried as f64].to_jsval(cx, rval);
+    true
+}
+
+/// The fully active documents of `window`'s page that run on this thread, frames included, by
+/// when their first JS timer is due.
+fn page_documents(window: &Window) -> Vec<DomRoot<Document>> {
+    let page = window.webview_id();
+    let ids = with_script_thread(|thread| thread.get_fully_active_document_ids());
+    let mut documents: Vec<_> = ids
+        .into_iter()
+        .filter_map(ScriptThread::find_document)
+        .filter(|document| document.window().webview_id() == page)
+        .collect();
+    documents.sort_by_cached_key(|document| {
+        let (_, next, _) =
+            (document.window()).with_timers(|timers| timers.mini_summary(Default::default()));
+        next.unwrap_or(std::time::Duration::MAX)
+    });
+    documents
+}
+
 /// How far the virtual clock of the page `global` belongs to runs ahead of real time. Its frames
 /// and workers share it.
 pub(crate) fn page_clock(global: &GlobalScope) -> Duration {
@@ -836,7 +885,15 @@ fn advance_clock(cx: &mut JSContext, args: CallArgs) -> bool {
         .filter(|_| window.is_top_level()) &&
         ms.is_finite()
     {
-        clock.fetch_add(ms.max(0.) as u64, Relaxed);
+        let ms = ms.max(0.) as u64;
+        clock.fetch_add(ms, Relaxed);
+        // Same-site frames run on this thread, so their timers follow too, due ones in due order.
+        let by = std::time::Duration::from_millis(ms);
+        for document in page_documents(&window) {
+            document
+                .window()
+                .with_timers(|timers| timers.mini_advance(by));
+        }
         let document = window.Document();
         update_timeline(&document);
         let now = document.current_animation_timeline_value();

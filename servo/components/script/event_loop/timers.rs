@@ -47,6 +47,7 @@ use crate::dom::testbinding::TestBindingCallback;
 use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::dom::types::Window;
 use crate::dom::xmlhttprequest::XHRTimeoutCallback;
+use crate::event_loop::mini_handlers::wake;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::ScriptFetchOptions;
@@ -115,6 +116,9 @@ pub(crate) struct OneshotTimers {
     /// <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
     /// Start order sequence to break ties for Step 4.2.
     runsteps_start_seq: Cell<u64>,
+
+    /// The JS timers mini's settle made due by running the page clock ahead, yet to run.
+    mini_hurried: DomRefCell<Vec<OneshotTimerHandle>>,
 }
 
 #[derive(DenyPublicFields, JSTraceable, MallocSizeOf)]
@@ -287,6 +291,7 @@ impl OneshotTimers {
             runsteps_queues: Default::default(),
             next_runsteps_key: Cell::new(1),
             runsteps_start_seq: Cell::new(0),
+            mini_hurried: Default::default(),
         }
     }
 
@@ -569,6 +574,7 @@ impl OneshotTimers {
         }
 
         self.schedule_timer_call();
+        wake(&self.global_scope);
     }
 
     fn base_time(&self) -> Instant {
@@ -577,6 +583,49 @@ impl OneshotTimers {
             Some(suspend_time) => suspend_time - offset,
             None => Instant::now() - offset,
         }
+    }
+
+    /// The JS timers as mini's settle weighs them: how many timeouts of at most `short` are
+    /// pending, how long until the first timer is due, and how many a settle made due yet to run.
+    pub(crate) fn mini_summary(&self, short: Duration) -> (usize, Option<Duration>, usize) {
+        if self.suspended_since.get().is_some() {
+            return (0, None, 0);
+        }
+        let now = self.base_time();
+        let timers = self.timers.borrow();
+        let mut hurried = self.mini_hurried.borrow_mut();
+        hurried.retain(|handle| timers.iter().any(|timer| timer.data.handle == *handle));
+        let (mut held, mut next) = (0, None);
+        for timer in timers.iter() {
+            let OneshotTimerOrJsCallback::Js(task) = &timer.callback else {
+                continue;
+            };
+            if task.data.is_interval == IsInterval::NonInterval && task.data.duration <= short {
+                held += 1;
+            }
+            let wait = timer.data.scheduled_for.saturating_duration_since(now);
+            next = Some(next.map_or(wait, |next: Duration| next.min(wait)));
+        }
+        (held, next, hurried.len())
+    }
+
+    /// Brings the JS timers `by` closer, as mini's virtual clock of the page ran ahead by that
+    /// much. The engine's own timers, such as an XHR's timeout, keep real time.
+    pub(crate) fn mini_advance(&self, by: Duration) {
+        let now = self.base_time();
+        let mut timers = self.timers.borrow_mut();
+        for timer in timers.iter_mut() {
+            if let OneshotTimerOrJsCallback::Js(_) = timer.callback {
+                let due = &mut timer.data.scheduled_for;
+                if *due > now && due.checked_sub(by).is_none_or(|at| at <= now) {
+                    self.mini_hurried.borrow_mut().push(timer.data.handle);
+                }
+                *due = due.checked_sub(by).unwrap_or(now);
+            }
+        }
+        timers.make_contiguous().sort();
+        drop(timers);
+        self.schedule_timer_call();
     }
 
     pub(crate) fn slow_down(&self) {
@@ -691,7 +740,9 @@ impl OneshotTimers {
     }
 
     pub(crate) fn clear_timeout_or_interval(&self, global: &GlobalScope, handle: i32) {
-        self.js_timers.clear_timeout_or_interval(global, handle)
+        self.js_timers.clear_timeout_or_interval(global, handle);
+        // A settle may wait on the timer no more.
+        wake(global);
     }
 
     pub(crate) fn clear(&self) {
