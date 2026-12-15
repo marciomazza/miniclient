@@ -1,6 +1,6 @@
 //! Each context keeps its cookies, web storage and HTTP cache to itself, in Servo data threads
 //! of its own, while other contexts of the process are open. A page opened by the `Browser` is
-//! alone in its context.
+//! alone in its context. Each page, in a context or not, has a clipboard of its own.
 
 use crate::common;
 
@@ -617,4 +617,23 @@ async fn closed_busy_pages_panic_no_thread_and_leave_nothing_behind() {
     let grown = || entries() > files;
     settled("temporary directories of closed pages remain", grown).await;
     assert_eq!(PANICS.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn each_page_has_a_clipboard_of_its_own() {
+    // A secure origin: `navigator.clipboard` is `[SecureContext]`.
+    let url = "http://localhost/";
+    let mock = MockFetchBackend::new();
+    mock.html(url, "");
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false, true);
+    let context = browser.new_context().await.unwrap();
+    let first = context.new_page(url).await.unwrap();
+    let of_the_context = context.new_page(url).await.unwrap();
+    let alone = browser.new_page(url).await.unwrap();
+
+    arun_async(&first, "navigator.clipboard.writeText('copied')").await;
+    let read_js = "navigator.clipboard.readText()";
+    assert_eq!(aeval_async::<String>(&first, read_js).await, "copied");
+    assert_eq!(aeval_async::<String>(&of_the_context, read_js).await, "");
+    assert_eq!(aeval_async::<String>(&alone, read_js).await, "");
 }

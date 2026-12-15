@@ -397,6 +397,8 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         layout_css_has_selector_enabled: true,
         // No test asks for a favicon it did not link, and the extra request pollutes request logs.
         dom_fallback_favicon_enabled: false,
+        // Off by default in Servo.
+        dom_async_clipboard_enabled: true,
         // `ServoTestUtils.panic()`, for the tests that crash a page on purpose.
         dom_servo_helpers_enabled: cfg!(test),
         ..Default::default()
@@ -790,6 +792,7 @@ async fn open_view(
     });
     let mut builder = WebViewBuilder::new(&engine.servo, rendering)
         .delegate(delegate.clone())
+        .clipboard_delegate(Rc::new(Clipboard::default()))
         .user_content_manager(engine.user_content.clone())
         .data_threads(data_threads.clone())
         // Opening straight at the first URL keeps about:blank out of history.
@@ -1501,6 +1504,25 @@ fn install_hooks() {
     MINI_CLOCK.get_or_init(|| MiniClock {
         clock: Box::new(|page| hooks_of(page).map(|hooks| hooks.clock.clone())),
     });
+}
+
+/// A page's clipboard, in memory: Servo's default one is a single string for every page of the
+/// process, or the system's with Servo's `clipboard` feature.
+#[derive(Default)]
+struct Clipboard(RefCell<String>);
+
+impl servo::ClipboardDelegate for Clipboard {
+    fn clear(&self, _webview: WebView) {
+        self.0.borrow_mut().clear();
+    }
+
+    fn get_text(&self, _webview: WebView, request: servo::StringRequest) {
+        request.success(self.0.borrow().clone());
+    }
+
+    fn set_text(&self, _webview: WebView, new_contents: String) {
+        *self.0.borrow_mut() = new_contents;
+    }
 }
 
 /// Answers every load of its `WebView` -- the blank boot page, resource mounts and the fetch
