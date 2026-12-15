@@ -1223,6 +1223,12 @@ impl Servo {
         log::set_max_level(filter);
     }
 
+    /// The part of [`Servo::setup_logging`]'s logger that tells the constellation of warnings,
+    /// errors and panics, for an embedder that keeps the global logger for itself.
+    pub fn constellation_logger(&self) -> impl Log + Clone + Send + Sync + 'static {
+        FromEmbedderLogger::new(self.0.constellation_proxy.sender())
+    }
+
     pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
         self.0
             .constellation_proxy
