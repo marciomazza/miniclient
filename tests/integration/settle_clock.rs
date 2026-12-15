@@ -382,6 +382,40 @@ async fn an_engine_timer_keeps_real_time() {
     assert_eq!(url, PAGE_URL);
 }
 
+// Script sees `AbortSignal.timeout` as a timer, so it runs by the page clock as `setTimeout` does.
+#[tokio::test]
+async fn an_abort_signal_timeout_runs_by_the_page_clock() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+
+    let (elapsed, log) = settle(
+        &page,
+        r#"at("a", 300);
+           const date = Date.now();
+           AbortSignal.timeout(600).onabort = () =>
+               log.push(Date.now() - date >= 600 ? "abort" : "abort early");
+           at("c", 900);"#,
+    )
+    .await;
+
+    assert_eq!(log, ["a", "abort", "c"]);
+    assert!(elapsed < Duration::from_millis(600), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn a_short_abort_signal_timeout_holds_the_settle() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+
+    let (_, log) = settle(
+        &page,
+        r#"AbortSignal.timeout(600).onabort = () => log.push("abort"); null"#,
+    )
+    .await;
+
+    assert_eq!(log, ["abort"]);
+}
+
 // The interval is overdue again each time its callback ends, which must not read as a timer the
 // settle hurried.
 #[tokio::test]

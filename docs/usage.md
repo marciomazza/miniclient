@@ -289,8 +289,9 @@ order:
   `document.timeline` and CSS animations read the advanced clock, so a timer never finds less
   time gone by than its delay. The engine reads it itself, so the page sees its native functions,
   and so do the frames on the page's script thread, which Servo shares among same-site documents.
-  A worker's `Date` follows it too, while its `performance.now()` and timers keep real time, as
-  do the engine's own timers: an XHR or `AbortSignal.timeout()` timeout, a meta refresh;
+  A worker's `Date` follows it too, while its `performance.now()` and timers keep real time.
+  `AbortSignal.timeout()` runs by it as `setTimeout` does, while the engine's own timers, such as
+  an XHR's timeout or a meta refresh, keep real time;
 - the clock never moves while a request or a load is pending, including an image or script the
   page added after its load: I/O stays in real time, and so do the keys of one `type()`, which no
   settle comes between.

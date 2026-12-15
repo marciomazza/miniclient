@@ -58,8 +58,9 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
   pending (a debounce, an htmx `delay:`, a fade) has its clock advanced to them and fires them in
   order, instead of each action waiting them out. The engine's own `Date`, `performance.now()`,
   frame and event times, timers, CSS animations and `document.timeline` follow it, in the frames
-  on the page's script thread too, as does `Date` in workers; `Date` never steps back across a
-  navigation. A worker's timers and the engine's own, such as an XHR timeout, keep real time.
+  on the page's script thread too, as does `AbortSignal.timeout()`, and `Date` in workers; `Date`
+  never steps back across a navigation. A worker's timers and the engine's own, such as an XHR
+  timeout, keep real time.
   `Browser(virtual_clock=False)` turns it off, and a page in a window keeps real time.
 - The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
   links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
