@@ -75,6 +75,18 @@ const UNSCALED_TESTS: &[(&str, &str, &str)] = &[
         "hx-live extension",
         "debounce(ms, fn) supersedes across separate hx-on events on the same element",
     ),
+    // Scaling cuts their 20 ms debounce to 6 ms but not the engine's 4 ms floor on the nested
+    // waits between calls, so OS timer slack alone can stretch a wait past the window.
+    (
+        "hx-live",
+        "hx-live extension",
+        "debounce(ms) supersedes prior calls",
+    ),
+    (
+        "hx-live",
+        "hx-live extension",
+        "debounce(ms, fn) runs the closure after the delay",
+    ),
 ];
 
 /// Tests whose `htmx.timeout()` waits need slack beyond the timers they exercise.
@@ -105,18 +117,6 @@ const SKIP_TESTS: &[(&str, &str, &str)] = &[
         "hx-ws",
         "Message Sending",
         "queues a message until the initial connection opens",
-    ),
-    // Each passes only if five 2 ms waits fit in the debounce window, which a busy CPU can
-    // outlast.
-    (
-        "hx-live",
-        "hx-live extension",
-        "debounce(ms) supersedes prior calls",
-    ),
-    (
-        "hx-live",
-        "hx-live extension",
-        "debounce(ms, fn) runs the closure after the delay",
     ),
 ];
 
