@@ -763,7 +763,7 @@ fn animations(cx: &mut JSContext, args: CallArgs) -> bool {
     true
 }
 
-/// Answers `[held, next, hurried]` for the calling document's JS timers, in ms like `short`: its
+/// Answers `[held, next, hurried]` for the calling document's timers, in ms like `short`: its
 /// timeouts of at most `short`, the time until its first timer is due or -1, and how many timers
 /// a clock advance made due are yet to run. A frame's timers follow the clock without weighing in.
 #[expect(unsafe_code)]

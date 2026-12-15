@@ -205,6 +205,22 @@ impl RootedOneshotTimerOrJsCallback {
     }
 }
 
+/// For a timer mini's virtual clock runs, the duration of a timeout, or none for an interval.
+/// Besides JS timers, that is the steps after a timeout, such as `AbortSignal.timeout`'s, which
+/// script sees as a timer too.
+fn mini_timeout(callback: &OneshotTimerOrJsCallback) -> Option<Option<Duration>> {
+    match callback {
+        OneshotTimerOrJsCallback::Js(task) => {
+            Some((task.data.is_interval == IsInterval::NonInterval).then_some(task.data.duration))
+        },
+        OneshotTimerOrJsCallback::NonJs(OneshotTimerCallback::RunStepsAfterTimeout {
+            milliseconds,
+            ..
+        }) => Some(Some(Duration::from_millis(*milliseconds))),
+        OneshotTimerOrJsCallback::NonJs(_) => None,
+    }
+}
+
 // This enum is required to work around the fact that trait objects do not support generic methods.
 // A replacement trait would have a method such as
 //     `invoke<T: DomObject>(self: Box<Self>, this: &T, js_timers: &JsTimers);`.
@@ -585,7 +601,7 @@ impl OneshotTimers {
         }
     }
 
-    /// The JS timers as mini's settle weighs them: how many timeouts of at most `short` are
+    /// The page's timers as mini's settle weighs them: how many timeouts of at most `short` are
     /// pending, how long until the first timer is due, and how many a settle made due yet to run.
     pub(crate) fn mini_summary(&self, short: Duration) -> (usize, Option<Duration>, usize) {
         if self.suspended_since.get().is_some() {
@@ -597,10 +613,10 @@ impl OneshotTimers {
         hurried.retain(|handle| timers.iter().any(|timer| timer.data.handle == *handle));
         let (mut held, mut next) = (0, None);
         for timer in timers.iter() {
-            let OneshotTimerOrJsCallback::Js(task) = &timer.callback else {
+            let Some(timeout) = mini_timeout(&timer.callback) else {
                 continue;
             };
-            if task.data.is_interval == IsInterval::NonInterval && task.data.duration <= short {
+            if timeout.is_some_and(|duration| duration <= short) {
                 held += 1;
             }
             let wait = timer.data.scheduled_for.saturating_duration_since(now);
@@ -609,13 +625,13 @@ impl OneshotTimers {
         (held, next, hurried.len())
     }
 
-    /// Brings the JS timers `by` closer, as mini's virtual clock of the page ran ahead by that
+    /// Brings the page's timers `by` closer, as mini's virtual clock of the page ran ahead by that
     /// much. The engine's own timers, such as an XHR's timeout, keep real time.
     pub(crate) fn mini_advance(&self, by: Duration) {
         let now = self.base_time();
         let mut timers = self.timers.borrow_mut();
         for timer in timers.iter_mut() {
-            if let OneshotTimerOrJsCallback::Js(_) = timer.callback {
+            if mini_timeout(&timer.callback).is_some() {
                 let due = &mut timer.data.scheduled_for;
                 if *due > now && due.checked_sub(by).is_none_or(|at| at <= now) {
                     self.mini_hurried.borrow_mut().push(timer.data.handle);
