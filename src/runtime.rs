@@ -412,6 +412,7 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
         .event_loop_waker(Box::new(waker))
         .build();
     forward_panics_to_servo(&servo);
+    log_to_stderr_if_asked();
     install_hooks();
     let user_content = Rc::new(UserContentManager::new(&servo));
     user_content.add_script(Rc::new(UserScript::new(MINI_JS.into(), None)));
@@ -427,18 +428,34 @@ fn build_engine(waker: Waker) -> Rc<Engine> {
     })
 }
 
-/// Installs Servo's logger and a panic hook that logs each panic as an error: Servo learns that
-/// a script thread panicked only from an error logged while it unwinds.
+/// Installs a panic hook that logs each panic as an error to Servo alone, not to the global
+/// logger: Servo learns that a script thread panicked only from an error logged while it
+/// unwinds, and the process may have a logger of its own.
 fn forward_panics_to_servo(servo: &Servo) {
-    servo.setup_logging();
+    let constellation = servo.constellation_logger();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
         // A panic Servo, or a Rust function's call, catches and recovers from is no crash.
         if !servo::should_panic_hook_suppress_termination() && !CALLING.get() {
-            log::error!("{}", info.payload_as_str().unwrap_or("Box<dyn Any>"));
+            let reason = info.payload_as_str().unwrap_or("Box<dyn Any>");
+            log::Log::log(
+                &constellation,
+                &log::Record::builder()
+                    .level(log::Level::Error)
+                    .args(format_args!("{reason}"))
+                    .build(),
+            );
         }
     }));
+}
+
+/// Logs to stderr only when `MINI_LOG` asks, in `RUST_LOG`'s syntax: Servo's own logs would
+/// clutter the stderr of the tests run on mini. A logger the process already has stays.
+fn log_to_stderr_if_asked() {
+    if std::env::var_os("MINI_LOG").is_some() {
+        let _ = env_logger::Builder::from_env(env_logger::Env::new().filter("MINI_LOG")).try_init();
+    }
 }
 
 fn view(id: ViewId) -> Result<Rc<View>, EvalError> {
@@ -2148,6 +2165,45 @@ mod tests {
         );
         assert_crashed(rt.send_navigate("/", false).blocking_recv().unwrap());
         close(rt);
+    }
+
+    struct HostLogger;
+
+    impl log::Log for HostLogger {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, _: &log::Record) {}
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn a_logger_the_process_already_has_still_sees_crashes_reported() {
+        log::set_logger(&HostLogger).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        let rt = open(HashMap::new(), None, None, None, true)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        assert_crashed(
+            rt.send_eval("ServoTestUtils.panic()".into(), Wait::None)
+                .blocking_recv()
+                .unwrap(),
+        );
+        close(rt);
+    }
+
+    #[test]
+    fn servo_logs_nowhere_by_default() {
+        let rt = open(HashMap::new(), None, None, None, true)
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        close(rt);
+        assert!(
+            log::set_logger(&HostLogger).is_ok(),
+            "a logger is installed: is MINI_LOG set?"
+        );
     }
 
     #[test]

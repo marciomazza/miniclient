@@ -3301,6 +3301,7 @@ version = "0.3.2-dev"
 dependencies = [
  "async-trait",
  "dpi",
+ "env_logger",
  "euclid",
  "glob",
  "http",

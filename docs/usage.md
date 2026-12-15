@@ -389,3 +389,7 @@ A headed page keeps a browser's timing: it handles each input event at its next 
 opportunity, up to 20 ms later, where a headless page handles it at once, and its settles wait
 out short timers in real time instead of advancing [the virtual clock](#the-virtual-clock). A
 `click()` takes up to 60 ms more there.
+
+Servo's own logs stay off stderr. `MINI_LOG` logs to stderr, with a filter in `RUST_LOG`'s syntax
+(e.g. `MINI_LOG=warn` or `MINI_LOG=script=debug`), unless the process has a logger of its own,
+which then gets Servo's logs.

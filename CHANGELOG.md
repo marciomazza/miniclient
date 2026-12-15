@@ -62,6 +62,9 @@ from Chrome are in [Known regressions](docs/known-regressions.md); any other is 
   never steps back across a navigation. A worker's timers and the engine's own, such as an XHR
   timeout, keep real time.
   `Browser(virtual_clock=False)` turns it off, and a page in a window keeps real time.
+- The engine's own logs stay off stderr unless `MINI_LOG` asks for them, in `RUST_LOG`'s
+  syntax (e.g. `MINI_LOG=warn`); `RUST_LOG` no longer does. A process that installed a logger
+  of its own keeps it, and Servo's logs go to it.
 - The wheel carries `THIRD_PARTY_NOTICE.md` with the licence texts of the non-MPL crates it
   links, and `MPL_NOTICE.md` lists the Servo crates with a link to their exact source.
 
