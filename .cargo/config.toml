@@ -1,0 +1,3 @@
+# mini's own suites fail a wait that only its recheck ended, not a wake.
+[env]
+MINI_STRICT_WAKES = "1"

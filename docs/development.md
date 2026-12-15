@@ -104,6 +104,10 @@ the crosscheck. They run against the extension built into the venv, so rebuild i
 change (`just develop`). `just test-py` does both, and `just test` runs the Rust and Python
 suites.
 
+Both suites set `MINI_STRICT_WAKES=1` (`.cargo/config.toml`, `tests/conftest.py`): a wait that
+gets its answer on its 50 ms recheck, with no wake from the page or the engine, fails instead of
+logging at `debug`, so a path that forgets to wake a wait shows up as a failure, not as lost time.
+
 The Python suite includes [hypothesis](https://hypothesis.readthedocs.io/) property-based tests
 that crosscheck mini against a real browser (Chromium via Playwright; install it with
 `uv run playwright install chromium`). They are slow, so they are off by default.

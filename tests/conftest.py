@@ -1,8 +1,12 @@
+import os
 from pathlib import Path
 
 import pytest
 
 from miniclient.browser import Browser
+
+# mini's own suites fail a wait that only its recheck ended, not a wake.
+os.environ.setdefault("MINI_STRICT_WAKES", "1")
 
 _ROOT = Path(__file__).parent.parent
 _VENDOR_HTMX_SRC = _ROOT / "vendor/htmx/src/htmx.js"

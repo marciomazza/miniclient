@@ -1012,6 +1012,64 @@ async fn a_page_without_console_still_wakes_the_engine() {
     assert_eq!(errors, 0);
 }
 
+/// mini's suites run with `MINI_STRICT_WAKES=1` (`.cargo/config.toml`, `tests/conftest.py`):
+/// an answer the page gives with no wake, found by the wait's recheck, fails the wait. Here
+/// `take` reads the settled promise as still pending until 80 ms after it settled.
+#[tokio::test]
+async fn an_answer_only_the_recheck_finds_fails_the_wait() {
+    let mock = MockFetchBackend::new();
+    let page = blank_page(&mock).await;
+    arun_async(
+        &page,
+        "const get = Map.prototype.get;
+         globalThis.hideUntil = Infinity;
+         Map.prototype.get = function (key) {
+             return performance.now() < hideUntil ? null : get.call(this, key);
+         };
+         0",
+    )
+    .await;
+
+    let outcome = page
+        .eval(
+            "Promise.resolve().then(() => { hideUntil = performance.now() + 80; })".into(),
+            Wait::Promise,
+        )
+        .await;
+
+    let Err(_miniclient::runtime::EvalError::Other(message)) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(message.contains("no wake ended this wait"), "{message}");
+}
+
+/// A shadow tree's animation events, a CSS image and a media element send no wake of their own.
+/// A wait on them ends with a wake all the same, from the backend's last answer, a timer task or
+/// the settle's probe, so they pass under `MINI_STRICT_WAKES`, alone or holding back a timer.
+#[tokio::test]
+async fn the_known_cases_without_a_wake_pass_the_strict_check() {
+    let mock = MockFetchBackend::new();
+    mock.html("http://localhost/blank", "");
+    for url in ["http://localhost/a.png", "http://localhost/b.mp4"] {
+        mock.reply(url, 200, &[], b"x")
+            .delay(url, std::time::Duration::from_millis(120));
+    }
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock.clone())), false, true);
+    let page = browser.new_page("http://localhost/blank").await.unwrap();
+    for timer_js in ["", "; setTimeout(() => {}, 300)"] {
+        for start_js in [
+            r#"document.body.appendChild(document.createElement('div'))
+                 .attachShadow({ mode: 'open' }).innerHTML =
+                 '<style>@keyframes k { to { opacity: 0 } }</style>' +
+                 '<p style="animation: k 200ms">x</p>'"#,
+            "document.body.style.backgroundImage = 'url(/a.png)'",
+            "document.body.append(Object.assign(document.createElement('video'), { src: '/b.mp4' }))",
+        ] {
+            settle(&page, &format!("{start_js}{timer_js}")).await;
+        }
+    }
+}
+
 /// Fails unless `action`, a settle that fast-forwards timers, wakes as each step ends: on its
 /// recheck alone, it would take 50 ms or more.
 async fn assert_fast_forward_wakes(action: impl AsyncFnMut()) {

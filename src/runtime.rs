@@ -88,6 +88,10 @@ const HOLD_NOTICE: Duration = Duration::from_secs(1);
 /// costs this, not `TIMEOUT`. An ask is well under a millisecond, so a page busy for long is
 /// asked a few dozen times a second, while a lost wake still shows up in a timing test.
 const RECHECK: Duration = Duration::from_millis(50);
+/// Fails a wait its recheck ended, not a wake, so mini's own suites catch a path that forgets
+/// to wake; elsewhere such a wait only logs at `debug`.
+static STRICT_WAKES: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("MINI_STRICT_WAKES").is_some_and(|v| v == "1"));
 
 pub type Backend = Arc<dyn ops::FetchBackend + Send + Sync>;
 type ViewId = u64;
@@ -855,10 +859,21 @@ impl View {
     ) -> Result<T, EvalError> {
         let deadline = tokio::time::Instant::now() + TIMEOUT;
         let mut progressed = self.delegate.hooks.progress.subscribe();
+        let mut rechecked = false;
         loop {
+            // A wake sent after the recheck, as late as while `ready` gives the answer, counts.
+            rechecked &= !progressed.has_changed().unwrap_or(true);
             // Before asking, so progress made while `ready` awaits is not missed.
             progressed.mark_unchanged();
             if let Some(value) = ready().await? {
+                if rechecked && !progressed.has_changed().unwrap_or(true) {
+                    let unwoken =
+                        format!("[mini] no wake ended this wait, its recheck did: {what}");
+                    if *STRICT_WAKES {
+                        return Err(EvalError::Other(unwoken));
+                    }
+                    log::debug!("{unwoken}");
+                }
                 return Ok(value);
             }
             let now = tokio::time::Instant::now();
@@ -868,8 +883,10 @@ impl View {
             let recheck = (now + RECHECK).min(deadline);
             // The delegate keeps the sender while `self` lives; were it gone, `changed` would
             // answer at once, and the loop would spin.
-            if let Ok(Err(_)) = tokio::time::timeout_at(recheck, progressed.changed()).await {
-                tokio::time::sleep_until(recheck).await;
+            match tokio::time::timeout_at(recheck, progressed.changed()).await {
+                Ok(Ok(())) => rechecked = false,
+                Ok(Err(_)) => tokio::time::sleep_until(recheck).await,
+                Err(_) => rechecked = true,
             }
         }
     }
