@@ -1,11 +1,15 @@
 //! Regression tests for the Servo prefs and patches mini relies on. Each asserts the web-facing
-//! behaviour, so it keeps passing whether that behaviour comes from a pref, a patch or upstream.
+//! behaviour, so it keeps passing whether that behaviour comes from a pref, a patch or upstream,
+//! save for races pages only hit by chance, driven through Servo's own functions.
 
 use crate::common;
 
 use common::fetch_mock::{MockFetchBackend, blank_page, open};
 use common::{EvalExt, Page, page};
 use serde_json::json;
+use servo_base::generic_channel;
+use servo_base::id::{PipelineNamespace, PipelineNamespaceId, PipelineNamespaceRequest};
+use std::time::Duration;
 
 #[test]
 fn intersection_observer_reports_a_visible_element() {
@@ -257,4 +261,26 @@ fn has_selector_restyle_runs_only_after_a_change_with_a_has_rule() {
     );
     assert_eq!(restyles_after(toggle), 2, "a change with a :has() rule");
     assert_eq!(restyles_after("void 0"), 0, "no change");
+}
+
+/// A starting worker asks the constellation for a pipeline namespace while the constellation,
+/// spawning a script thread, sets where those requests go; if either waits on the other, the
+/// constellation stops and no page loads again.
+#[test]
+fn a_starting_worker_never_blocks_the_constellation_spawning_a_script_thread() {
+    let (requests, constellation) = generic_channel::channel().unwrap();
+    PipelineNamespace::set_installer_sender(requests.clone());
+    std::thread::spawn(move || {
+        let PipelineNamespaceRequest(reply) = constellation.recv().unwrap();
+        // As `ScriptThread::create` does on the constellation's thread, before it answers.
+        PipelineNamespace::set_installer_sender(requests);
+        reply.send(PipelineNamespaceId(1)).unwrap();
+    });
+    let (installed, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        PipelineNamespace::auto_install();
+        installed.send(()).unwrap();
+    });
+    done.recv_timeout(Duration::from_secs(5))
+        .expect("the worker and the constellation wait on each other");
 }

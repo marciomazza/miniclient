@@ -24,7 +24,7 @@ use webrender_api::{
     PipelineId as WebRenderPipelineId,
 };
 
-use crate::generic_channel::{self, GenericReceiver, GenericSender};
+use crate::generic_channel::{self, GenericSender};
 
 /// Asserts the size of a type at compile time.
 macro_rules! size_of_test {
@@ -125,43 +125,15 @@ macro_rules! namespace_id {
 pub struct PipelineNamespaceRequest(pub GenericSender<PipelineNamespaceId>);
 
 /// A per-process installer of pipeline-namespaces.
+#[derive(Default)]
 pub struct PipelineNamespaceInstaller {
     request_sender: Option<GenericSender<PipelineNamespaceRequest>>,
-    namespace_sender: GenericSender<PipelineNamespaceId>,
-    namespace_receiver: GenericReceiver<PipelineNamespaceId>,
-}
-
-impl Default for PipelineNamespaceInstaller {
-    fn default() -> Self {
-        let (namespace_sender, namespace_receiver) =
-            generic_channel::channel().expect("PipelineNamespaceInstaller channel failure");
-        Self {
-            request_sender: None,
-            namespace_sender,
-            namespace_receiver,
-        }
-    }
 }
 
 impl PipelineNamespaceInstaller {
     /// Provide a request sender to send requests to the constellation.
     pub fn set_sender(&mut self, sender: GenericSender<PipelineNamespaceRequest>) {
         self.request_sender = Some(sender);
-    }
-
-    /// Install a namespace, requesting a new Id from the constellation.
-    pub fn install_namespace(&self) {
-        match self.request_sender.as_ref() {
-            Some(sender) => {
-                let _ = sender.send(PipelineNamespaceRequest(self.namespace_sender.clone()));
-                let namespace_id = self
-                    .namespace_receiver
-                    .recv()
-                    .expect("The constellation to make a pipeline namespace id available");
-                PipelineNamespace::install(namespace_id);
-            },
-            None => unreachable!("PipelineNamespaceInstaller should have a request_sender setup"),
-        }
     }
 }
 
@@ -221,14 +193,18 @@ impl PipelineNamespace {
     /// Install a namespace in the current thread, without requiring having a namespace Id ready.
     /// Panics if called more than once per thread.
     pub fn auto_install() {
-        // Note that holding the lock for the duration of the call is irrelevant to performance,
-        // since a thread would have to block on the ipc-response from the constellation,
-        // with the constellation already acting as a global lock on namespace ids,
-        // and only being able to handle one request at a time.
-        //
-        // Hence, any other thread attempting to concurrently install a namespace
-        // would have to wait for the current call to finish, regardless of the lock held here.
-        PIPELINE_NAMESPACE_INSTALLER.lock().install_namespace();
+        // Not under the lock while waiting: in single-process mode the constellation takes it to
+        // spawn a script thread, and would never answer a request whose sender holds it.
+        let request_sender = PIPELINE_NAMESPACE_INSTALLER.lock().request_sender.clone();
+        let request_sender =
+            request_sender.expect("PipelineNamespaceInstaller should have a request_sender setup");
+        let (namespace_sender, namespace_receiver) =
+            generic_channel::channel().expect("PipelineNamespaceInstaller channel failure");
+        let _ = request_sender.send(PipelineNamespaceRequest(namespace_sender));
+        let namespace_id = namespace_receiver
+            .recv()
+            .expect("The constellation to make a pipeline namespace id available");
+        PipelineNamespace::install(namespace_id);
     }
 
     fn next_index(&mut self) -> NonZeroU32 {
