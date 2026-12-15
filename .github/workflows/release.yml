@@ -77,6 +77,18 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q dist/*.whl
           "$RUNNER_TEMP/venv/bin/python" -I tests/wheel_smoke.py vendor/htmx/src
+      # The manylinux tag does not prove the floor: a call to a newer glibc function that 2.28
+      # lacks links as an unversioned symbol, which auditwheel lets through.
+      - name: Linux wheel must run on glibc 2.28
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/w:ro" -w /w almalinux:8 bash -euo pipefail -c '
+            # llvmpipe, as the host step gets from libegl-mesa0.
+            dnf install -y -q mesa-libEGL mesa-dri-drivers
+            curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL=/usr/local/bin sh
+            uv venv -q -p 3.15 /tmp/venv
+            VIRTUAL_ENV=/tmp/venv uv pip install -q dist/*.whl
+            /tmp/venv/bin/python -I tests/wheel_smoke.py vendor/htmx/src'
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.runner }}-${{ matrix.target }}
@@ -92,6 +104,12 @@ jobs:
         with:
           command: sdist
           args: --out dist
+      # Measured at 14 MB; a jump means the sdist picked up Servo files it should not ship.
+      - name: sdist must stay under 30 MB
+        run: |
+          size=$(wc -c < dist/*.tar.gz)
+          echo "sdist: $size bytes"
+          test "$size" -lt 30000000 || { echo "sdist over 30 MB"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-sdist
