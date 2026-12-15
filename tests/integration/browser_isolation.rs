@@ -274,6 +274,37 @@ async fn closing_a_page_or_its_context_ends_its_waits() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+/// A navigation or a page opening, still loading as its context closes, fails as the context
+/// does, not as if the runtime had gone.
+#[tokio::test]
+async fn commands_in_flight_as_the_context_closes_say_so() {
+    let mock = site();
+    const HANG: &str = "http://testserver/hang";
+    mock.hang(HANG);
+    let browser = Browser::new(HashMap::new(), Some(Arc::new(mock)), false, true);
+    for opening in [false, true] {
+        let context = browser.new_context().await.unwrap();
+        let page = context.new_page(URL).await.unwrap();
+        let (outcome, ()) = tokio::join!(
+            async {
+                if opening {
+                    context.new_page(HANG).await.map(drop)
+                } else {
+                    page.goto(HANG).await
+                }
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                context.close();
+            }
+        );
+        assert!(
+            matches!(&outcome, Err(EvalError::Other(message)) if message == CONTEXT_CLOSED),
+            "opening: {opening}, {outcome:?}"
+        );
+    }
+}
+
 /// An iframe of another site runs in a script thread of its own, on the data threads of its
 /// page all the same.
 #[tokio::test]
