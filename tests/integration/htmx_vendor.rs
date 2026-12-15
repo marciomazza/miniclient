@@ -49,6 +49,23 @@ const UNSCALED_TESTS: &[(&str, &str, &str)] = &[
         "__initializeTriggers unit tests",
         "throttle modifier limits execution frequency",
     ),
+    // Wait 60 ms for a message or swap held 30 ms; scaling cuts that margin to 10 ms, which a
+    // busy CPU outlasts.
+    (
+        "hx-ws",
+        "Custom Channels",
+        "processes incoming messages in arrival order",
+    ),
+    (
+        "hx-ws",
+        "Custom Channels",
+        "waits for an incoming swap before processing the next message",
+    ),
+    (
+        "hx-ws",
+        "Event Emission",
+        "sends outgoing messages in trigger order",
+    ),
     // Count timer ticks in a window, so scaling shrinks the margin a busy CPU must fit in.
     (
         "__initializeTriggers",
