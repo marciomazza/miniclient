@@ -184,8 +184,9 @@ fn on_main_thread() -> bool {
     // SAFETY: a plain query of the calling thread.
     return unsafe { libc::pthread_main_np() } == 1;
     #[cfg(target_os = "linux")]
+    // gettid() came in glibc 2.30, newer than the wheel's manylinux 2.28 floor.
     // SAFETY: plain queries of the calling process and thread.
-    return unsafe { libc::getpid() == libc::gettid() };
+    return unsafe { libc::getpid() as libc::c_long == libc::syscall(libc::SYS_gettid) };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     return false;
 }
