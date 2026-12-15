@@ -289,7 +289,6 @@ order:
   `document.timeline` and CSS animations read the advanced clock, so a timer never finds less
   time gone by than its delay. The engine reads it itself, so the page sees its native functions,
   and so do the frames on the page's script thread, which Servo shares among same-site documents.
-  A worker's `Date` follows it too, while its `performance.now()` and timers keep real time.
   `AbortSignal.timeout()` runs by it as `setTimeout` does, while the engine's own timers, such as
   an XHR's timeout or a meta refresh, keep real time;
 - the clock never moves while a request or a load is pending, including an image or script the
@@ -299,13 +298,33 @@ order:
 One settle advances the clock by at most 30 s, the time it waits before failing, so a timer that
 keeps rescheduling itself, or an animation restarted at each end, is waited out in real time from
 there on, as without the virtual clock.
-Intervals and infinite animations alone never make a settle wait, nor advance the clock, and
-neither do a frame's timers, which fire on the way when the page's clock passes them.
+Intervals and infinite animations alone never make a settle wait, nor advance the clock.
 
 The clock belongs to the page, not to its document: after a navigation `Date` goes on from where
 it was, while `performance.now()` and `document.timeline` start again from zero. A page in a
 window (`MINI_HEADED`) keeps real time, and so does a `Browser` created with
 `virtual_clock=False`; a settle there still waits for short finite animations, in real time.
+
+#### Limits of the virtual clock
+
+- Only timers and animations of up to 1 s make a settle wait. Longer ones fire when the clock
+  reaches them for a shorter one, or in real time.
+- A frame's timers follow the page's clock without making a settle wait, and a frame's CSS
+  animations neither make it wait nor advance it.
+- A worker's `Date` follows the page's clock, while its `performance.now()` and timers keep real
+  time.
+- Resource timing entries are stamped in real time, so after an advance they lag behind
+  `performance.now()`.
+- Timers due within the same millisecond fire in one task, with no settle between them.
+- Script in a realm with no page, such as the devtools debugger's, reads real time.
+- A chain of `requestAnimationFrame` callbacks or of `postMessage` messages (as React's scheduler
+  sends) does not make a settle wait: the clock may move past work the chain has yet to do.
+- Images, scripts, stylesheets and frames hold the clock until the page has handled them, and
+  `fetch()` and XHR until they end. Other loads, such as a font or a preload, hold it only until
+  the fetch backend answers, and not at all when `mounts` serves them, so the page may handle them
+  after the clock has moved on.
+- A request that never ends, such as an `EventSource` or a long poll, holds the clock for as long
+  as it is open, so timers wait in real time meanwhile.
 
 ## Submitting forms
 
